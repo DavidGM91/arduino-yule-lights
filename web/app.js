@@ -76,7 +76,47 @@ const els = {
   polarityBtn: document.getElementById('polarityBtn'),
   saveEepromBtn: document.getElementById('saveEepromBtn'),
   modeCards: [...document.querySelectorAll('.mode-card')],
-  presetChips: [...document.querySelectorAll('.preset-chip')],
+  presetChips: [...document.querySelectorAll('#viewControls .preset-chip[data-rgb]')],
+
+  navControls: document.getElementById('navControls'),
+  navSequences: document.getElementById('navSequences'),
+  viewControls: document.getElementById('viewControls'),
+  viewSequences: document.getElementById('viewSequences'),
+
+  seqSelect: document.getElementById('seqSelect'),
+  seqCountBadge: document.getElementById('seqCountBadge'),
+  newSeqBtn: document.getElementById('newSeqBtn'),
+  dupSeqBtn: document.getElementById('dupSeqBtn'),
+  delSeqBtn: document.getElementById('delSeqBtn'),
+  seqNameInput: document.getElementById('seqNameInput'),
+  seqLoopBtn: document.getElementById('seqLoopBtn'),
+  seqTotalTime: document.getElementById('seqTotalTime'),
+  seqTimeline: document.getElementById('seqTimeline'),
+  previewSeqBtn: document.getElementById('previewSeqBtn'),
+  sendSeqBtn: document.getElementById('sendSeqBtn'),
+  saveSeqTreeBtn: document.getElementById('saveSeqTreeBtn'),
+  loadSeqTreeBtn: document.getElementById('loadSeqTreeBtn'),
+  addStepBtn: document.getElementById('addStepBtn'),
+  quickAddBtns: [...document.querySelectorAll('.quick-add-btn')],
+  seqReorderStatus: document.getElementById('seqReorderStatus'),
+  seqStepList: document.getElementById('seqStepList'),
+  seqEmptyMsg: document.getElementById('seqEmptyMsg'),
+
+  stepDialog: document.getElementById('stepDialog'),
+  stepDialogTitle: document.getElementById('stepDialogTitle'),
+  stepForm: document.getElementById('stepForm'),
+  closeDialogBtn: document.getElementById('closeDialogBtn'),
+  opCards: [...document.querySelectorAll('.op-card')],
+  stepColorSection: document.getElementById('stepColorSection'),
+  stepRgbLabel: document.getElementById('stepRgbLabel'),
+  chRBtn: document.getElementById('chRBtn'),
+  chGBtn: document.getElementById('chGBtn'),
+  chBBtn: document.getElementById('chBBtn'),
+  stepColorPicker: document.getElementById('stepColorPicker'),
+  stepPresets: [...document.querySelectorAll('.step-preset')],
+  stepDurationSection: document.getElementById('stepDurationSection'),
+  stepDurationInput: document.getElementById('stepDurationInput'),
+  durChips: [...document.querySelectorAll('.dur-chip')],
 };
 
 let bridgeEventSource = null;
@@ -172,6 +212,33 @@ function renderState() {
 
 function parseArduinoLine(line) {
   const trimmed = line.trim();
+  if (trimmed.startsWith('SEQ:')) {
+    const loopMatch = /LOOP=([01])/.exec(trimmed);
+    incomingSeqBuffer = {
+      loop: loopMatch ? loopMatch[1] === '1' : true,
+      steps: [],
+    };
+    return;
+  }
+  if (trimmed.startsWith('SEQSTEP:') && incomingSeqBuffer) {
+    const parts = trimmed.slice(8).split(',');
+    if (parts.length >= 6) {
+      incomingSeqBuffer.steps.push({
+        id: nextStepUid(),
+        op: parts[1].trim(),
+        r: Number(parts[2]),
+        g: Number(parts[3]),
+        b: Number(parts[4]),
+        ds: Number(parts[5]),
+      });
+    }
+    return;
+  }
+  if (trimmed === 'SEQEND' && incomingSeqBuffer) {
+    importArduinoSequence(incomingSeqBuffer);
+    incomingSeqBuffer = null;
+    return;
+  }
   if (!trimmed.startsWith('OK:')) return;
 
   const payload = trimmed.slice(3);
@@ -625,6 +692,7 @@ els.connectSerialBtn.addEventListener('click', connectSerial);
 els.disconnectSerialBtn.addEventListener('click', disconnectSerial);
 
 els.powerBtn.addEventListener('click', () => {
+  stopPreview();
   state.power = state.power ? 0 : 1;
   renderState();
   queueCommand('power', `P:${state.power}`, true);
@@ -632,6 +700,7 @@ els.powerBtn.addEventListener('click', () => {
 
 els.modeCards.forEach((btn) => {
   btn.addEventListener('click', () => {
+    stopPreview();
     state.mode = btn.dataset.mode;
     state.power = 1;
     renderState();
@@ -699,8 +768,729 @@ els.saveEepromBtn.addEventListener('click', () => {
   setStatus('Saved current settings as Arduino startup defaults.', 'online');
 });
 
+// ============================================================
+// View Switching & Sequence Builder
+// ============================================================
+const MAX_SEQ_STEPS = 40;
+const SEQ_STORAGE_KEY = 'yule_tree_sequences_v1';
+const OP_META = {
+  S: { name: 'Set', needsColor: true, needsDuration: false },
+  H: { name: 'Hold', needsColor: false, needsDuration: true },
+  C: { name: 'Change To', needsColor: true, needsDuration: true },
+  B: { name: 'Breathe', needsColor: true, needsDuration: true },
+  K: { name: 'Sparkle', needsColor: true, needsDuration: true },
+  F: { name: 'Flicker', needsColor: true, needsDuration: true },
+};
+
+let uidCounter = 1;
+function nextStepUid() {
+  uidCounter += 1;
+  return `st_${Date.now()}_${uidCounter}`;
+}
+
+let incomingSeqBuffer = null;
+let previewRaf = null;
+let previewStartMs = 0;
+
+function defaultSequences() {
+  return [
+    {
+      id: 'gb-rgb-demo',
+      name: 'GB to RGB Cycle',
+      loop: true,
+      steps: [
+        { id: nextStepUid(), op: 'S', r: 0, g: 255, b: 255, ds: 0 },
+        { id: nextStepUid(), op: 'H', r: 0, g: 0, b: 0, ds: 30 },
+        { id: nextStepUid(), op: 'C', r: 255, g: 255, b: 255, ds: 20 },
+        { id: nextStepUid(), op: 'H', r: 0, g: 0, b: 0, ds: 30 },
+        { id: nextStepUid(), op: 'C', r: 0, g: 255, b: 255, ds: 20 },
+      ],
+    },
+    {
+      id: 'yule-hearth',
+      name: 'Yule Hearth & Pine',
+      loop: true,
+      steps: [
+        { id: nextStepUid(), op: 'S', r: 255, g: 145, b: 25, ds: 0 },
+        { id: nextStepUid(), op: 'F', r: 255, g: 130, b: 18, ds: 40 },
+        { id: nextStepUid(), op: 'C', r: 18, g: 195, b: 48, ds: 25 },
+        { id: nextStepUid(), op: 'K', r: 18, g: 195, b: 48, ds: 40 },
+        { id: nextStepUid(), op: 'C', r: 230, g: 20, b: 24, ds: 25 },
+        { id: nextStepUid(), op: 'B', r: 230, g: 20, b: 24, ds: 40 },
+        { id: nextStepUid(), op: 'C', r: 255, g: 145, b: 25, ds: 20 },
+      ],
+    },
+    {
+      id: 'winter-aurora',
+      name: 'Winter Aurora Drift',
+      loop: true,
+      steps: [
+        { id: nextStepUid(), op: 'S', r: 18, g: 195, b: 48, ds: 0 },
+        { id: nextStepUid(), op: 'C', r: 0, g: 255, b: 255, ds: 30 },
+        { id: nextStepUid(), op: 'H', r: 0, g: 0, b: 0, ds: 20 },
+        { id: nextStepUid(), op: 'C', r: 40, g: 110, b: 255, ds: 30 },
+        { id: nextStepUid(), op: 'K', r: 165, g: 45, b: 245, ds: 40 },
+        { id: nextStepUid(), op: 'C', r: 18, g: 195, b: 48, ds: 30 },
+      ],
+    },
+  ];
+}
+
+function loadSequenceLibrary() {
+  try {
+    const raw = localStorage.getItem(SEQ_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.sequences) && parsed.sequences.length > 0) {
+        parsed.sequences.forEach((seq) => {
+          seq.steps = (seq.steps || []).map((st) => ({
+            ...st,
+            id: st.id || nextStepUid(),
+          }));
+        });
+        return {
+          activeId: parsed.activeId || parsed.sequences[0].id,
+          sequences: parsed.sequences,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  const initial = defaultSequences();
+  return { activeId: initial[0].id, sequences: initial };
+}
+
+const seqStore = loadSequenceLibrary();
+
+function saveSequenceLibrary() {
+  try {
+    localStorage.setItem(SEQ_STORAGE_KEY, JSON.stringify(seqStore));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function getActiveSequence() {
+  return (
+    seqStore.sequences.find((s) => s.id === seqStore.activeId) ||
+    seqStore.sequences[0]
+  );
+}
+
+function formatColorName(r, g, b) {
+  if (r === 255 && g === 0 && b === 0) return 'R (255, 0, 0)';
+  if (r === 0 && g === 255 && b === 0) return 'G (0, 255, 0)';
+  if (r === 0 && g === 0 && b === 255) return 'B (0, 0, 255)';
+  if (r === 255 && g === 255 && b === 0) return 'RG (255, 255, 0)';
+  if (r === 0 && g === 255 && b === 255) return 'GB (0, 255, 255)';
+  if (r === 255 && g === 0 && b === 255) return 'RB (255, 0, 255)';
+  if (r === 255 && g === 255 && b === 255) return 'RGB (255, 255, 255)';
+  if (r === 0 && g === 0 && b === 0) return 'Off (0, 0, 0)';
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function formatStepSummary(step, prevColor) {
+  const meta = OP_META[step.op] || OP_META.S;
+  const sec = `${(step.ds / 10).toFixed(1)}s`;
+  if (step.op === 'S') {
+    return {
+      title: `Set(${formatColorName(step.r, step.g, step.b).split(' ')[0]})`,
+      detail: `${formatColorName(step.r, step.g, step.b)} · Instant`,
+      swatchBg: `rgb(${step.r} ${step.g} ${step.b})`,
+      isHold: false,
+    };
+  }
+  if (step.op === 'H') {
+    return {
+      title: `Hold(${sec})`,
+      detail: `Keep current color for ${sec}`,
+      swatchBg: `rgb(${prevColor.r} ${prevColor.g} ${prevColor.b})`,
+      isHold: true,
+    };
+  }
+  return {
+    title: `${meta.name}(${formatColorName(step.r, step.g, step.b).split(' ')[0]}, ${sec})`,
+    detail: `${formatColorName(step.r, step.g, step.b)} · ${sec}`,
+    swatchBg:
+      step.op === 'C'
+        ? `linear-gradient(135deg, rgb(${prevColor.r} ${prevColor.g} ${prevColor.b}), rgb(${step.r} ${step.g} ${step.b}))`
+        : `rgb(${step.r} ${step.g} ${step.b})`,
+    isHold: false,
+  };
+}
+
+function renderSequenceSelect() {
+  const active = getActiveSequence();
+  els.seqSelect.replaceChildren();
+  for (const seq of seqStore.sequences) {
+    const opt = document.createElement('option');
+    opt.value = seq.id;
+    opt.textContent = `${seq.name} (${seq.steps.length})`;
+    opt.selected = seq.id === active.id;
+    els.seqSelect.appendChild(opt);
+  }
+  els.seqNameInput.value = active.name;
+  els.seqLoopBtn.setAttribute('aria-pressed', String(Boolean(active.loop)));
+  els.seqLoopBtn.textContent = active.loop ? 'Loop: On' : 'Loop: Off';
+  els.delSeqBtn.disabled = seqStore.sequences.length <= 1;
+}
+
+function renderTimeline() {
+  const seq = getActiveSequence();
+  const totalDs = seq.steps.reduce((sum, st) => sum + (st.op === 'S' ? 0 : st.ds), 0);
+  els.seqTotalTime.textContent = `${(totalDs / 10).toFixed(1)}s total`;
+  els.seqCountBadge.textContent = `${seq.steps.length} / ${MAX_SEQ_STEPS} steps`;
+
+  els.seqTimeline.replaceChildren();
+  let cur = { r: 255, g: 145, b: 25 };
+
+  for (const st of seq.steps) {
+    const seg = document.createElement('div');
+    seg.className = 'seq-seg';
+    const weight = st.op === 'S' ? 3 : Math.max(4, st.ds);
+    seg.style.flex = `${weight} 1 0px`;
+
+    if (st.op === 'S') {
+      cur = { r: st.r, g: st.g, b: st.b };
+      seg.style.background = `rgb(${cur.r} ${cur.g} ${cur.b})`;
+    } else if (st.op === 'H') {
+      seg.style.background = `rgb(${cur.r} ${cur.g} ${cur.b})`;
+    } else if (st.op === 'C') {
+      seg.style.background = `linear-gradient(90deg, rgb(${cur.r} ${cur.g} ${cur.b}), rgb(${st.r} ${st.g} ${st.b}))`;
+      cur = { r: st.r, g: st.g, b: st.b };
+    } else {
+      seg.style.background = `repeating-linear-gradient(90deg, rgb(${st.r} ${st.g} ${st.b}) 0 8px, rgb(${Math.round(st.r * 0.45)} ${Math.round(st.g * 0.45)} ${Math.round(st.b * 0.45)}) 8px 14px)`;
+      cur = { r: st.r, g: st.g, b: st.b };
+    }
+    els.seqTimeline.appendChild(seg);
+  }
+}
+
+function updateStepCardElement(li, step, index, total, prevColor) {
+  li.dataset.stepId = step.id;
+  const info = formatStepSummary(step, prevColor);
+  li.querySelector('.step-num').textContent = String(index + 1);
+  const swatch = li.querySelector('.step-swatch');
+  swatch.classList.toggle('is-hold', info.isHold);
+  swatch.style.background = info.swatchBg;
+  li.querySelector('.step-title').textContent = info.title;
+  li.querySelector('.step-meta').textContent = info.detail;
+
+  const upBtn = li.querySelector('.btn-up');
+  const downBtn = li.querySelector('.btn-down');
+  upBtn.disabled = index === 0;
+  downBtn.disabled = index === total - 1;
+}
+
+function createStepCardElement(step, index, total, prevColor) {
+  const li = document.createElement('li');
+  li.className = 'seq-step-card';
+  li.dataset.stepId = step.id;
+
+  const main = document.createElement('div');
+  main.className = 'seq-step-main';
+
+  const num = document.createElement('span');
+  num.className = 'step-num';
+
+  const swatch = document.createElement('span');
+  swatch.className = 'step-swatch';
+  swatch.setAttribute('aria-hidden', 'true');
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'step-info';
+  const title = document.createElement('span');
+  title.className = 'step-title';
+  const meta = document.createElement('span');
+  meta.className = 'step-meta';
+  textWrap.append(title, meta);
+
+  main.append(num, swatch, textWrap);
+
+  const actions = document.createElement('div');
+  actions.className = 'step-actions';
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'icon-action btn-edit';
+  editBtn.textContent = 'Edit';
+
+  const upBtn = document.createElement('button');
+  upBtn.type = 'button';
+  upBtn.className = 'icon-action btn-up';
+  upBtn.setAttribute('aria-label', 'Move step up');
+  upBtn.textContent = '\u2191';
+
+  const downBtn = document.createElement('button');
+  downBtn.type = 'button';
+  downBtn.className = 'icon-action btn-down';
+  downBtn.setAttribute('aria-label', 'Move step down');
+  downBtn.textContent = '\u2193';
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'icon-action is-danger btn-del';
+  delBtn.setAttribute('aria-label', 'Delete step');
+  delBtn.textContent = '\u2715';
+
+  actions.append(editBtn, upBtn, downBtn, delBtn);
+  li.append(main, actions);
+
+  editBtn.addEventListener('click', () => {
+    const seq = getActiveSequence();
+    const idx = seq.steps.findIndex((s) => s.id === step.id);
+    if (idx !== -1) openStepDialog(idx, seq.steps[idx]);
+  });
+
+  upBtn.addEventListener('click', () => moveStepById(step.id, -1));
+  downBtn.addEventListener('click', () => moveStepById(step.id, 1));
+  delBtn.addEventListener('click', () => deleteStepById(step.id));
+
+  updateStepCardElement(li, step, index, total, prevColor);
+  return li;
+}
+
+function renderSequenceSteps() {
+  const seq = getActiveSequence();
+  els.seqEmptyMsg.hidden = seq.steps.length > 0;
+
+  const existingById = new Map(
+    [...els.seqStepList.children].map((node) => [node.dataset.stepId, node])
+  );
+
+  const move = Object.hasOwn(Element.prototype, 'moveBefore')
+    ? (node) => els.seqStepList.moveBefore(node, null)
+    : (node) => els.seqStepList.append(node);
+
+  const keepIds = new Set(seq.steps.map((s) => s.id));
+  for (const [id, node] of existingById.entries()) {
+    if (!keepIds.has(id)) node.remove();
+  }
+
+  let prevColor = { r: 0, g: 0, b: 0 };
+  seq.steps.forEach((step, idx) => {
+    let li = existingById.get(step.id);
+    if (!li) {
+      li = createStepCardElement(step, idx, seq.steps.length, prevColor);
+      els.seqStepList.append(li);
+    } else {
+      updateStepCardElement(li, step, idx, seq.steps.length, prevColor);
+      move(li);
+    }
+    if (step.op !== 'H') {
+      prevColor = { r: step.r, g: step.g, b: step.b };
+    }
+  });
+
+  renderTimeline();
+  renderSequenceSelect();
+  saveSequenceLibrary();
+}
+
+function moveStepById(stepId, delta) {
+  const seq = getActiveSequence();
+  const idx = seq.steps.findIndex((s) => s.id === stepId);
+  const target = idx + delta;
+  if (idx < 0 || target < 0 || target >= seq.steps.length) return;
+
+  const [item] = seq.steps.splice(idx, 1);
+  seq.steps.splice(target, 0, item);
+  renderSequenceSteps();
+  els.seqReorderStatus.textContent = `Moved step to position ${target + 1} of ${seq.steps.length}`;
+}
+
+function deleteStepById(stepId) {
+  const seq = getActiveSequence();
+  const idx = seq.steps.findIndex((s) => s.id === stepId);
+  if (idx < 0) return;
+  seq.steps.splice(idx, 1);
+  renderSequenceSteps();
+  els.seqReorderStatus.textContent = `Deleted step, ${seq.steps.length} remaining`;
+}
+
+// --- Step Editor Dialog ---
+let editingStepIndex = null;
+const draftStep = { op: 'S', r: 0, g: 255, b: 255, ds: 30 };
+
+function syncDialogUi() {
+  const meta = OP_META[draftStep.op] || OP_META.S;
+  els.opCards.forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.op === draftStep.op));
+  });
+  els.stepColorSection.hidden = !meta.needsColor;
+  els.stepDurationSection.hidden = !meta.needsDuration;
+
+  els.chRBtn.setAttribute('aria-pressed', String(draftStep.r > 0));
+  els.chGBtn.setAttribute('aria-pressed', String(draftStep.g > 0));
+  els.chBBtn.setAttribute('aria-pressed', String(draftStep.b > 0));
+  els.stepColorPicker.value = rgbToHex(draftStep.r, draftStep.g, draftStep.b);
+  els.stepRgbLabel.textContent = formatColorName(draftStep.r, draftStep.g, draftStep.b);
+
+  if (meta.needsDuration) {
+    els.stepDurationInput.value = (Math.max(1, draftStep.ds) / 10).toFixed(1);
+    els.stepDurationInput.required = true;
+  } else {
+    els.stepDurationInput.required = false;
+  }
+}
+
+function openStepDialog(index, initialStep) {
+  editingStepIndex = index;
+  els.stepDialogTitle.textContent = index === null ? 'Add Step' : `Edit Step ${index + 1}`;
+  draftStep.op = initialStep?.op || 'S';
+  draftStep.r = initialStep?.r ?? 0;
+  draftStep.g = initialStep?.g ?? 255;
+  draftStep.b = initialStep?.b ?? 255;
+  draftStep.ds = initialStep?.ds ?? (draftStep.op === 'S' ? 0 : 30);
+  syncDialogUi();
+  els.stepDialog.showModal();
+}
+
+els.opCards.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    draftStep.op = btn.dataset.op;
+    if (draftStep.op !== 'S' && draftStep.ds < 1) {
+      draftStep.ds = draftStep.op === 'C' ? 20 : 30;
+    }
+    syncDialogUi();
+  });
+});
+
+function toggleDraftChannel(ch) {
+  draftStep[ch] = draftStep[ch] > 0 ? 0 : 255;
+  syncDialogUi();
+}
+
+els.chRBtn.addEventListener('click', () => toggleDraftChannel('r'));
+els.chGBtn.addEventListener('click', () => toggleDraftChannel('g'));
+els.chBBtn.addEventListener('click', () => toggleDraftChannel('b'));
+
+els.stepColorPicker.addEventListener('input', () => {
+  const { r, g, b } = hexToRgb(els.stepColorPicker.value);
+  draftStep.r = r;
+  draftStep.g = g;
+  draftStep.b = b;
+  syncDialogUi();
+});
+
+els.stepPresets.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const [r, g, b] = btn.dataset.rgb.split(',').map(Number);
+    draftStep.r = r;
+    draftStep.g = g;
+    draftStep.b = b;
+    syncDialogUi();
+  });
+});
+
+els.durChips.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const sec = Number(btn.dataset.sec);
+    draftStep.ds = Math.round(sec * 10);
+    els.stepDurationInput.value = sec.toFixed(1);
+  });
+});
+
+els.closeDialogBtn.addEventListener('click', () => els.stepDialog.close());
+
+els.stepForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const seq = getActiveSequence();
+  const meta = OP_META[draftStep.op] || OP_META.S;
+  const ds = meta.needsDuration
+    ? Math.max(1, Math.min(6000, Math.round(Number(els.stepDurationInput.value || 1) * 10)))
+    : 0;
+
+  const saved = {
+    id: editingStepIndex !== null ? seq.steps[editingStepIndex].id : nextStepUid(),
+    op: draftStep.op,
+    r: meta.needsColor ? draftStep.r : 0,
+    g: meta.needsColor ? draftStep.g : 0,
+    b: meta.needsColor ? draftStep.b : 0,
+    ds,
+  };
+
+  if (editingStepIndex !== null) {
+    seq.steps[editingStepIndex] = saved;
+  } else {
+    if (seq.steps.length >= MAX_SEQ_STEPS) {
+      setStatus(`Maximum ${MAX_SEQ_STEPS} steps per sequence.`, 'error');
+      els.stepDialog.close();
+      return;
+    }
+    seq.steps.push(saved);
+  }
+
+  els.stepDialog.close();
+  renderSequenceSteps();
+});
+
+// --- Sequence Library Actions ---
+els.addStepBtn.addEventListener('click', () => openStepDialog(null, { op: 'S', r: 0, g: 255, b: 255, ds: 0 }));
+
+els.quickAddBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const op = btn.dataset.op;
+    openStepDialog(null, {
+      op,
+      r: 255,
+      g: op === 'C' ? 255 : 145,
+      b: op === 'C' ? 255 : 25,
+      ds: op === 'S' ? 0 : op === 'C' ? 20 : 30,
+    });
+  });
+});
+
+els.seqSelect.addEventListener('change', () => {
+  stopPreview();
+  seqStore.activeId = els.seqSelect.value;
+  renderSequenceSteps();
+});
+
+els.seqNameInput.addEventListener('input', () => {
+  const seq = getActiveSequence();
+  seq.name = els.seqNameInput.value.trim() || 'Untitled Sequence';
+  renderSequenceSelect();
+  saveSequenceLibrary();
+});
+
+els.seqLoopBtn.addEventListener('click', () => {
+  const seq = getActiveSequence();
+  seq.loop = !seq.loop;
+  renderSequenceSelect();
+  saveSequenceLibrary();
+});
+
+els.newSeqBtn.addEventListener('click', () => {
+  stopPreview();
+  const id = `seq_${Date.now()}`;
+  seqStore.sequences.push({
+    id,
+    name: `Yule Pattern ${seqStore.sequences.length + 1}`,
+    loop: true,
+    steps: [
+      { id: nextStepUid(), op: 'S', r: 255, g: 145, b: 25, ds: 0 },
+      { id: nextStepUid(), op: 'H', r: 0, g: 0, b: 0, ds: 20 },
+      { id: nextStepUid(), op: 'C', r: 18, g: 195, b: 48, ds: 20 },
+    ],
+  });
+  seqStore.activeId = id;
+  renderSequenceSteps();
+});
+
+els.dupSeqBtn.addEventListener('click', () => {
+  stopPreview();
+  const cur = getActiveSequence();
+  const id = `seq_${Date.now()}`;
+  seqStore.sequences.push({
+    id,
+    name: `${cur.name} (Copy)`,
+    loop: cur.loop,
+    steps: cur.steps.map((s) => ({ ...s, id: nextStepUid() })),
+  });
+  seqStore.activeId = id;
+  renderSequenceSteps();
+});
+
+els.delSeqBtn.addEventListener('click', () => {
+  if (seqStore.sequences.length <= 1) return;
+  stopPreview();
+  seqStore.sequences = seqStore.sequences.filter((s) => s.id !== seqStore.activeId);
+  seqStore.activeId = seqStore.sequences[0].id;
+  renderSequenceSteps();
+});
+
+// --- In-App Live Preview ---
+function stopPreview() {
+  if (previewRaf) {
+    cancelAnimationFrame(previewRaf);
+    previewRaf = null;
+  }
+  els.previewSeqBtn.setAttribute('aria-pressed', 'false');
+  els.previewSeqBtn.textContent = 'Preview in App';
+}
+
+function evalPreviewAt(seq, elapsedMs) {
+  let cur = { r: 0, g: 0, b: 0 };
+  const totalMs = seq.steps.reduce((acc, s) => acc + (s.op === 'S' ? 0 : s.ds * 100), 0);
+  if (seq.steps.length === 0 || totalMs <= 0) {
+    const first = seq.steps[0];
+    return first ? { r: first.r, g: first.g, b: first.b } : cur;
+  }
+
+  let tMs = seq.loop ? elapsedMs % totalMs : Math.min(elapsedMs, totalMs);
+  for (const st of seq.steps) {
+    const dur = st.op === 'S' ? 0 : st.ds * 100;
+    if (st.op === 'S' || dur === 0) {
+      if (st.op !== 'H') cur = { r: st.r, g: st.g, b: st.b };
+      continue;
+    }
+    if (tMs >= dur) {
+      tMs -= dur;
+      if (st.op !== 'H') cur = { r: st.r, g: st.g, b: st.b };
+      continue;
+    }
+    if (st.op === 'H') return cur;
+    if (st.op === 'C') {
+      const f = tMs / dur;
+      return {
+        r: Math.round(cur.r + (st.r - cur.r) * f),
+        g: Math.round(cur.g + (st.g - cur.g) * f),
+        b: Math.round(cur.b + (st.b - cur.b) * f),
+      };
+    }
+    if (st.op === 'B') {
+      const wave = Math.abs(((tMs / 900) % 2) - 1);
+      const lvl = 0.15 + 0.85 * wave;
+      return {
+        r: Math.round(st.r * lvl),
+        g: Math.round(st.g * lvl),
+        b: Math.round(st.b * lvl),
+      };
+    }
+    if (st.op === 'K') {
+      const glint = Math.random() > 0.86 ? 1 : 0.45;
+      return {
+        r: Math.min(255, Math.round(st.r * glint + (glint === 1 ? 100 : 0))),
+        g: Math.min(255, Math.round(st.g * glint + (glint === 1 ? 90 : 0))),
+        b: Math.min(255, Math.round(st.b * glint + (glint === 1 ? 75 : 0))),
+      };
+    }
+    if (st.op === 'F') {
+      const fl = 0.55 + Math.random() * 0.45;
+      return {
+        r: Math.round(st.r * fl),
+        g: Math.round(st.g * fl),
+        b: Math.round(st.b * fl),
+      };
+    }
+  }
+  return cur;
+}
+
+els.previewSeqBtn.addEventListener('click', () => {
+  if (previewRaf) {
+    stopPreview();
+    renderState();
+    return;
+  }
+  const seq = getActiveSequence();
+  if (seq.steps.length === 0) return;
+
+  previewStartMs = performance.now();
+  els.previewSeqBtn.setAttribute('aria-pressed', 'true');
+  els.previewSeqBtn.textContent = 'Stop Preview';
+
+  const tick = (now) => {
+    const c = evalPreviewAt(getActiveSequence(), now - previewStartMs);
+    document.documentElement.style.setProperty('--tree-glow', `rgb(${c.r} ${c.g} ${c.b})`);
+    previewRaf = requestAnimationFrame(tick);
+  };
+  previewRaf = requestAnimationFrame(tick);
+});
+
+// --- Send / Save / Load Sequence on Arduino ---
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function sendSequenceToTree() {
+  const seq = getActiveSequence();
+  if (seq.steps.length === 0) {
+    setStatus('Add at least one step before sending.', 'error');
+    return;
+  }
+
+  els.sendSeqBtn.disabled = true;
+  try {
+    setStatus('Clearing sequence on Arduino...', 'idle');
+    await transmitRaw('SEQCLR');
+    await sleepMs(45);
+
+    for (let i = 0; i < seq.steps.length; i += 1) {
+      const st = seq.steps[i];
+      setStatus(`Uploading step ${i + 1} of ${seq.steps.length}...`, 'idle');
+      await transmitRaw(`SEQADD:${st.op},${st.r},${st.g},${st.b},${st.ds}`);
+      await sleepMs(45);
+    }
+
+    await transmitRaw(`SEQPLAY:${seq.loop ? 1 : 0}`);
+    state.mode = 'CUSTOM';
+    state.power = 1;
+    renderState();
+    setStatus(`Playing "${seq.name}" (${seq.steps.length} steps) on tree!`, 'online');
+  } catch (err) {
+    setStatus(err.message || 'Could not send sequence to tree.', 'error');
+  } finally {
+    els.sendSeqBtn.disabled = false;
+  }
+}
+
+function importArduinoSequence(buf) {
+  const existing = seqStore.sequences.find((s) => s.id === 'arduino-tree');
+  const next = {
+    id: 'arduino-tree',
+    name: 'Arduino Tree Sequence',
+    loop: buf.loop,
+    steps: buf.steps,
+  };
+  if (existing) {
+    Object.assign(existing, next);
+  } else {
+    seqStore.sequences.unshift(next);
+  }
+  seqStore.activeId = 'arduino-tree';
+  renderSequenceSteps();
+  setStatus(`Loaded ${buf.steps.length} steps from Arduino.`, 'online');
+}
+
+els.sendSeqBtn.addEventListener('click', sendSequenceToTree);
+els.saveSeqTreeBtn.addEventListener('click', () => {
+  queueCommand('save', 'SAVE', true);
+  setStatus('Saved settings & custom sequence to Arduino memory.', 'online');
+});
+els.loadSeqTreeBtn.addEventListener('click', () => {
+  transmitRaw('SEQ?')
+    .then(() => setStatus('Requested sequence from Arduino...', 'idle'))
+    .catch((err) => setStatus(err.message, 'error'));
+});
+
+// --- View Routing ---
+function switchView(viewName, moveFocus = false) {
+  const isSeq = viewName === 'sequences';
+  if (!isSeq) {
+    els.navControls.setAttribute('aria-current', 'page');
+    els.navSequences.removeAttribute('aria-current');
+  } else {
+    els.navSequences.setAttribute('aria-current', 'page');
+    els.navControls.removeAttribute('aria-current');
+  }
+
+  els.viewControls.classList.toggle('inactive', isSeq);
+  els.viewControls.setAttribute('aria-hidden', String(isSeq));
+  if (isSeq) els.viewControls.setAttribute('inert', '');
+  else els.viewControls.removeAttribute('inert');
+
+  els.viewSequences.classList.toggle('inactive', !isSeq);
+  els.viewSequences.setAttribute('aria-hidden', String(!isSeq));
+  if (!isSeq) els.viewSequences.setAttribute('inert', '');
+  else els.viewSequences.removeAttribute('inert');
+
+  if (moveFocus) {
+    (isSeq ? els.viewSequences : els.viewControls).focus();
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  switchView(location.hash === '#sequences' ? 'sequences' : 'controls', true);
+});
+
 // Initialize UI
 renderState();
+renderSequenceSteps();
+switchView(location.hash === '#sequences' ? 'sequences' : 'controls', false);
+
 if (hasAndroidBt) {
   els.modeClassicBtn.hidden = false;
   els.modeSerialBtn.hidden = true;

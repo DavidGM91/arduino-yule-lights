@@ -25,11 +25,15 @@
  *   P:0          -> Power OFF
  *   C:r,g,b      -> Solid color (0-255 each)
  *   T:r,g,b      -> Tint color without leaving current effect (0-255 each)
- *   M:<MODE>     -> Effect: SOLID, YULE, FIRE, RAINBOW, TWINKLE, BREATHE, AURORA, CANDY
+ *   M:<MODE>     -> Effect: SOLID, YULE, FIRE, RAINBOW, TWINKLE, BREATHE, AURORA, CANDY, CUSTOM
  *   B:<0-255>    -> Master brightness
  *   S:<1-100>    -> Animation speed
  *   I:<0|1>      -> Output polarity (1 = active-LOW direct common-anode, 0 = active-HIGH MOSFET)
- *   SAVE         -> Save current settings to EEPROM
+ *   SEQCLR       -> Clear custom sequence steps
+ *   SEQADD:<op>,<r>,<g>,<b>,<ds> -> Add step (op: S/H/C/B/K/F, ds in 0.1s units)
+ *   SEQPLAY:<0|1> -> Play custom sequence (1 = loop, 0 = play once)
+ *   SEQ?         -> Dump current custom sequence steps
+ *   SAVE         -> Save current settings & sequence to EEPROM
  *   BTRATE:<n>   -> Set Bluetooth baud (9600, 19200, 38400, 57600, 115200)
  *   BTCHECK      -> Check Pin 2 idle voltage & probe AT response across bauds
  *   ? or STATUS  -> Query current state
@@ -69,6 +73,9 @@ const uint8_t PIN_BT_STATE = 7;  // Optional HC-05 STATE pin
 const uint32_t SERIAL_BAUD = 9600;
 const uint16_t EEPROM_MAGIC = 0x5956; // "YV"
 const int EEPROM_ADDR = 0;
+const int EEPROM_SEQ_ADDR = 32;
+const uint16_t SEQ_MAGIC = 0x5351; // "SQ"
+const uint8_t MAX_SEQ_STEPS = 40;
 
 SoftwareSerial btSerial(PIN_BT_RX, PIN_BT_TX);
 
@@ -81,7 +88,33 @@ enum LightMode : uint8_t {
   MODE_BREATHE,
   MODE_AURORA,
   MODE_CANDY,
+  MODE_CUSTOM,
   MODE_COUNT
+};
+
+enum SeqOp : uint8_t {
+  OP_SET = 0,   // S: Instant color jump
+  OP_HOLD,      // H: Hold current color for durationDs (tenths of sec)
+  OP_CHANGE_TO, // C: Smooth fade to (r, g, b) over durationDs
+  OP_BREATHE,   // B: Pulse in (r, g, b) over durationDs
+  OP_SPARKLE,   // K: Twinkle glints over (r, g, b) for durationDs
+  OP_FLICKER,   // F: Candle flicker tinted by (r, g, b) for durationDs
+  OP_COUNT
+};
+
+struct SeqStep {
+  uint8_t op;
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+  uint16_t durationDs;
+};
+
+struct SequenceStore {
+  uint16_t magic;
+  uint8_t loop;
+  uint8_t count;
+  SeqStep steps[MAX_SEQ_STEPS];
 };
 
 struct Settings {
@@ -142,8 +175,19 @@ const char* const MODE_NAMES[MODE_COUNT] = {
   "TWINKLE",
   "BREATHE",
   "AURORA",
-  "CANDY"
+  "CANDY",
+  "CUSTOM"
 };
+
+SequenceStore seq;
+uint8_t seqIdx = 0;
+uint32_t seqStepStartMs = 0;
+RGB seqCurrent = { 0, 255, 255 };
+RGB seqFrom = { 0, 255, 255 };
+bool seqDone = false;
+uint32_t seqFxMs = 0;
+uint8_t seqSpark = 0;
+uint8_t seqFlicker = 180;
 
 // Fixed-size serial line buffers (avoids heap fragmentation)
 const uint8_t CMD_BUF_SIZE = 48;
@@ -244,6 +288,28 @@ void outputRGB(RGB c) {
   writePwmDuty(PIN_BLUE, bDuty);
 }
 
+void resetSeqPlayback(uint32_t now) {
+  seqIdx = 0;
+  seqStepStartMs = now;
+  seqDone = (seq.count == 0);
+  if (seq.count > 0 && seq.steps[0].op == OP_SET) {
+    seqCurrent = { seq.steps[0].r, seq.steps[0].g, seq.steps[0].b };
+  }
+  seqFrom = seqCurrent;
+}
+
+void loadDefaultSequence() {
+  seq.magic = SEQ_MAGIC;
+  seq.loop = 1;
+  seq.count = 5;
+  seq.steps[0] = { OP_SET,       0, 255, 255,  0 }; // Set(GB)
+  seq.steps[1] = { OP_HOLD,      0,   0,   0, 30 }; // Hold(3s)
+  seq.steps[2] = { OP_CHANGE_TO, 255, 255, 255, 20 }; // ChangeTo(RGB, 2s)
+  seq.steps[3] = { OP_HOLD,      0,   0,   0, 30 }; // Hold(3s)
+  seq.steps[4] = { OP_CHANGE_TO, 255, 145, 25, 20 }; // ChangeTo(Gold, 2s)
+  resetSeqPlayback(millis());
+}
+
 void loadSettings() {
   Settings stored;
   EEPROM.get(EEPROM_ADDR, stored);
@@ -255,14 +321,73 @@ void loadSettings() {
     cfg.invertPwm = cfg.invertPwm ? 1 : 0;
     if (cfg.btBaud != 9600UL && cfg.btBaud != 19200UL && cfg.btBaud != 38400UL
         && cfg.btBaud != 57600UL && cfg.btBaud != 115200UL) {
-      cfg.btBaud = 9600UL;
+      cfg.btBaud = 38400UL;
     }
+  }
+
+  SequenceStore storedSeq;
+  EEPROM.get(EEPROM_SEQ_ADDR, storedSeq);
+  if (storedSeq.magic == SEQ_MAGIC && storedSeq.count <= MAX_SEQ_STEPS) {
+    seq = storedSeq;
+    seq.loop = seq.loop ? 1 : 0;
+    resetSeqPlayback(millis());
+  } else {
+    loadDefaultSequence();
   }
 }
 
 void saveSettings() {
   cfg.magic = EEPROM_MAGIC;
   EEPROM.put(EEPROM_ADDR, cfg);
+  seq.magic = SEQ_MAGIC;
+  EEPROM.put(EEPROM_SEQ_ADDR, seq);
+}
+
+char seqOpChar(uint8_t op) {
+  switch (op) {
+    case OP_SET: return 'S';
+    case OP_HOLD: return 'H';
+    case OP_CHANGE_TO: return 'C';
+    case OP_BREATHE: return 'B';
+    case OP_SPARKLE: return 'K';
+    case OP_FLICKER: return 'F';
+    default: return 'S';
+  }
+}
+
+bool parseSeqOpChar(char ch, uint8_t& opOut) {
+  switch ((char)toupper((unsigned char)ch)) {
+    case 'S': opOut = OP_SET; return true;
+    case 'H': opOut = OP_HOLD; return true;
+    case 'C': opOut = OP_CHANGE_TO; return true;
+    case 'B': opOut = OP_BREATHE; return true;
+    case 'K': opOut = OP_SPARKLE; return true;
+    case 'F': opOut = OP_FLICKER; return true;
+    default: return false;
+  }
+}
+
+void printSequence(Stream& out) {
+  out.print(F("SEQ:LOOP="));
+  out.print(seq.loop);
+  out.print(F(",N="));
+  out.println(seq.count);
+  for (uint8_t i = 0; i < seq.count; i++) {
+    const SeqStep& st = seq.steps[i];
+    out.print(F("SEQSTEP:"));
+    out.print(i);
+    out.print(',');
+    out.print(seqOpChar(st.op));
+    out.print(',');
+    out.print(st.r);
+    out.print(',');
+    out.print(st.g);
+    out.print(',');
+    out.print(st.b);
+    out.print(',');
+    out.println(st.durationDs);
+  }
+  out.println(F("SEQEND"));
 }
 
 void printStatus(Stream& out) {
@@ -380,6 +505,32 @@ bool parseRGB(const char* s, uint8_t& r, uint8_t& g, uint8_t& b) {
   return true;
 }
 
+bool parseSeqAdd(const char* s, SeqStep& out) {
+  if (!s || !s[0] || s[1] != ',') return false;
+  uint8_t op = 0;
+  if (!parseSeqOpChar(s[0], op)) return false;
+
+  char* endPtr = nullptr;
+  long rv = strtol(s + 2, &endPtr, 10);
+  if (endPtr == s + 2 || *endPtr != ',') return false;
+  long gv = strtol(endPtr + 1, &endPtr, 10);
+  if (*endPtr != ',') return false;
+  long bv = strtol(endPtr + 1, &endPtr, 10);
+  if (*endPtr != ',') return false;
+  long ds = strtol(endPtr + 1, &endPtr, 10);
+  if (*endPtr != '\0') return false;
+
+  if (rv < 0 || rv > 255 || gv < 0 || gv > 255 || bv < 0 || bv > 255) return false;
+  if (ds < 0 || ds > 65535) return false;
+
+  out.op = op;
+  out.r = (uint8_t)rv;
+  out.g = (uint8_t)gv;
+  out.b = (uint8_t)bv;
+  out.durationDs = (uint16_t)ds;
+  return true;
+}
+
 void trimInPlace(char* s) {
   size_t len = strlen(s);
   while (len > 0 && isspace((unsigned char)s[len - 1])) {
@@ -405,6 +556,43 @@ void handleCommand(char* raw, Stream& source) {
 
   if (strcasecmp(raw, "SAVE") == 0) {
     saveSettings();
+    sendStatusToBoth();
+    return;
+  }
+
+  if (strcasecmp(raw, "SEQCLR") == 0) {
+    seq.count = 0;
+    resetSeqPlayback(millis());
+    source.println(F("OK:SEQCLR"));
+    return;
+  }
+
+  if (strcasecmp(raw, "SEQ?") == 0) {
+    printSequence(source);
+    return;
+  }
+
+  if (strncasecmp(raw, "SEQADD:", 7) == 0) {
+    if (seq.count >= MAX_SEQ_STEPS) {
+      sendErr(source, F("SEQ_FULL"));
+      return;
+    }
+    SeqStep step;
+    if (!parseSeqAdd(raw + 7, step)) {
+      sendErr(source, F("BAD_SEQ_STEP"));
+      return;
+    }
+    seq.steps[seq.count++] = step;
+    source.print(F("OK:SEQADD="));
+    source.println(seq.count);
+    return;
+  }
+
+  if (strncasecmp(raw, "SEQPLAY:", 8) == 0) {
+    seq.loop = (raw[8] == '0') ? 0 : 1;
+    resetSeqPlayback(millis());
+    cfg.mode = MODE_CUSTOM;
+    cfg.power = 1;
     sendStatusToBoth();
     return;
   }
@@ -488,6 +676,9 @@ void handleCommand(char* raw, Stream& source) {
       }
       cfg.mode = m;
       cfg.power = 1;
+      if (m == MODE_CUSTOM) {
+        resetSeqPlayback(millis());
+      }
       sendStatusToBoth();
       break;
     }
@@ -556,6 +747,108 @@ void pollStream(Stream& stream, char* buf, uint8_t& len, bool isBt) {
       buf[len++] = ch;
     }
   }
+}
+
+void advanceSeqStep(uint32_t now) {
+  seqStepStartMs = now;
+  seqFrom = seqCurrent;
+  if (seqIdx + 1 < seq.count) {
+    seqIdx++;
+  } else if (seq.loop) {
+    seqIdx = 0;
+  } else {
+    seqDone = true;
+  }
+}
+
+RGB evalCustomSequence(uint32_t now) {
+  if (seq.count == 0) {
+    return { cfg.r, cfg.g, cfg.b };
+  }
+  if (seqDone) {
+    return seqCurrent;
+  }
+
+  uint8_t safety = 0;
+  while (safety < seq.count && !seqDone) {
+    safety++;
+    const SeqStep& st = seq.steps[seqIdx];
+    uint32_t durMs = (uint32_t)st.durationDs * 100UL;
+    uint32_t elapsed = now - seqStepStartMs;
+
+    if (st.op == OP_SET || durMs == 0) {
+      if (st.op != OP_HOLD) {
+        seqCurrent = { st.r, st.g, st.b };
+        seqFrom = seqCurrent;
+      }
+      advanceSeqStep(now);
+      continue;
+    }
+
+    if (elapsed >= durMs) {
+      if (st.op == OP_CHANGE_TO) {
+        seqCurrent = { st.r, st.g, st.b };
+      }
+      advanceSeqStep(now);
+      continue;
+    }
+
+    switch (st.op) {
+      case OP_HOLD:
+        return seqCurrent;
+
+      case OP_CHANGE_TO: {
+        uint8_t t = (uint8_t)((elapsed * 255UL) / durMs);
+        seqCurrent = lerpRGB(seqFrom, { st.r, st.g, st.b }, t);
+        return seqCurrent;
+      }
+
+      case OP_BREATHE: {
+        uint8_t wavePos = (uint8_t)(((elapsed * 255UL) / 1800UL) & 0xFFU);
+        uint8_t level = triWave8(wavePos);
+        uint8_t breath = (uint8_t)(28 + ((uint16_t)level * 227U) / 255U);
+        seqCurrent = {
+          scale8(st.r, breath),
+          scale8(st.g, breath),
+          scale8(st.b, breath)
+        };
+        return seqCurrent;
+      }
+
+      case OP_SPARKLE: {
+        if (now - seqFxMs >= 45) {
+          seqFxMs = now;
+          if (fastRandom() > 212) {
+            seqSpark = 255;
+          }
+        }
+        if (seqSpark > 18) seqSpark -= 18;
+        else seqSpark = 0;
+        RGB base = { (uint8_t)(st.r / 2), (uint8_t)(st.g / 2), (uint8_t)(st.b / 2) };
+        RGB spark = { 255, 240, 210 };
+        seqCurrent = lerpRGB(base, spark, seqSpark);
+        return seqCurrent;
+      }
+
+      case OP_FLICKER: {
+        if (now - seqFxMs >= 65) {
+          seqFxMs = now;
+          uint8_t target = (uint8_t)(120 + (fastRandom() % 136));
+          seqFlicker = (uint8_t)(((uint16_t)seqFlicker * 2 + target) / 3);
+        }
+        seqCurrent = {
+          scale8(st.r, seqFlicker),
+          scale8(st.g, seqFlicker),
+          scale8(st.b, seqFlicker)
+        };
+        return seqCurrent;
+      }
+
+      default:
+        return seqCurrent;
+    }
+  }
+  return seqCurrent;
 }
 
 void updateAnimation(uint32_t now) {
@@ -666,6 +959,10 @@ void updateAnimation(uint32_t now) {
       frame = samplePalette(candyPalette, 4, phase16);
       break;
     }
+
+    case MODE_CUSTOM:
+      frame = evalCustomSequence(now);
+      break;
 
     default:
       break;

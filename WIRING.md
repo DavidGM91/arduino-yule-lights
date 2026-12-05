@@ -96,11 +96,16 @@ Both USB (`COM5`) and Bluetooth (`BC417`) accept newline-terminated (`\n`) comma
 | Command | Meaning | Example |
 |---|---|---|
 | `P:1` / `P:0` | Power ON / OFF | `P:1` |
-| `M:<MODE>` | Effect (`SOLID`, `YULE`, `FIRE`, `RAINBOW`, `TWINKLE`, `BREATHE`, `AURORA`, `CANDY`) | `M:FIRE` |
+| `M:<MODE>` | Effect (`SOLID`, `YULE`, `FIRE`, `RAINBOW`, `TWINKLE`, `BREATHE`, `AURORA`, `CANDY`, `CUSTOM`) | `M:FIRE` |
 | `C:r,g,b` | Solid RGB color (`0–255`) | `C:255,145,25` |
 | `T:r,g,b` | Update tint without leaving `BREATHE`/`TWINKLE` | `T:255,200,90` |
 | `B:<0-255>` | Master brightness | `B:210` |
 | `S:<1-100>` | Animation speed | `S:45` |
 | `I:<0\|1>` | Polarity (`1` = direct active-LOW, `0` = MOSFET active-HIGH) | `I:1` |
-| `SAVE` | Persist current settings to EEPROM | `SAVE` |
+| `SEQCLR` | Clear custom sequence steps | `SEQCLR` |
+| `SEQADD:<op>,<r>,<g>,<b>,<ds>` | Append custom step (`op`: `S`=Set, `H`=Hold, `C`=ChangeTo, `B`=Breathe, `K`=Sparkle, `F`=Flicker; `ds` in `0.1s`) | `SEQADD:C,255,255,255,20` |
+| `SEQPLAY:<0\|1>` | Start custom sequence (`1` = loop, `0` = play once) | `SEQPLAY:1` |
+| `SEQ?` | Read current custom sequence back | `SEQ?` |
+| `SAVE` | Persist current settings & sequence to EEPROM | `SAVE` |
+| `BTRATE:<n>` | Set Bluetooth baud (`9600`, `19200`, `38400`, `57600`, `115200`) | `BTRATE:38400` |
 | `STATUS` or `?` | Print current state | `STATUS` |

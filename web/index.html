@@ -44,6 +44,11 @@
       </button>
     </div>
 
+    <nav class="view-nav" aria-label="Primary">
+      <a href="#controls" id="navControls" class="nav-link" aria-current="page">Controls</a>
+      <a href="#sequences" id="navSequences" class="nav-link">Sequence Builder</a>
+    </nav>
+
     <div class="status-bar" aria-live="polite" aria-atomic="true">
       <span id="connIndicator" class="conn-dot" aria-hidden="true"></span>
       <span id="statusText">Ready — choose a connection method below.</span>
@@ -51,6 +56,7 @@
   </header>
 
   <main id="main-controls" class="app-main" tabindex="-1">
+    <div id="viewControls" class="spa-view" tabindex="-1">
     <section class="panel" aria-labelledby="heading-connection">
       <div class="panel-head">
         <h2 id="heading-connection">Connection</h2>
@@ -184,6 +190,16 @@
           <span class="mode-name">Prism Wheel</span>
           <span class="mode-desc">Full RGB spectrum</span>
         </button>
+        <button type="button" class="mode-card" data-mode="CUSTOM" aria-pressed="false">
+          <span class="mode-swatch swatch-custom" aria-hidden="true"></span>
+          <span class="mode-name">Custom Sequence</span>
+          <span class="mode-desc">Your timeline steps</span>
+        </button>
+      </div>
+      <div class="btn-row">
+        <a href="#sequences" id="openBuilderShortcut" class="btn secondary nav-shortcut">
+          Open Sequence Builder &rarr;
+        </a>
       </div>
     </section>
 
@@ -314,10 +330,194 @@
         </button>
       </div>
     </section>
+    </div>
+
+    <div id="viewSequences" class="spa-view inactive" aria-hidden="true" inert tabindex="-1">
+      <section class="panel" aria-labelledby="heading-seq-library">
+        <div class="panel-head">
+          <h2 id="heading-seq-library">Saved Sequences</h2>
+          <span id="seqCountBadge" class="badge">0 / 40 steps</span>
+        </div>
+
+        <div class="bridge-row">
+          <div class="field-group">
+            <label for="seqSelect">Choose Sequence</label>
+            <select id="seqSelect"></select>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="newSeqBtn" class="btn secondary">New</button>
+            <button type="button" id="dupSeqBtn" class="btn secondary">Duplicate</button>
+            <button type="button" id="delSeqBtn" class="btn secondary">Delete</button>
+          </div>
+        </div>
+
+        <div class="bridge-row">
+          <div class="field-group">
+            <label for="seqNameInput">Sequence Name</label>
+            <input type="text" id="seqNameInput" maxlength="40" value="My Yule Sequence">
+          </div>
+          <button type="button" id="seqLoopBtn" class="btn secondary" aria-pressed="true">
+            Loop: On
+          </button>
+        </div>
+
+        <div class="seq-timeline-wrap">
+          <div class="slider-label-row">
+            <span>Timeline Preview</span>
+            <output id="seqTotalTime">0.0s total</output>
+          </div>
+          <div id="seqTimeline" class="seq-timeline" aria-hidden="true"></div>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" id="previewSeqBtn" class="btn secondary" aria-pressed="false">
+            Preview in App
+          </button>
+          <button type="button" id="sendSeqBtn" class="btn primary">
+            Send &amp; Play on Tree
+          </button>
+          <button type="button" id="saveSeqTreeBtn" class="btn secondary">
+            Save to Tree Memory
+          </button>
+          <button type="button" id="loadSeqTreeBtn" class="btn secondary">
+            Load from Tree
+          </button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="heading-seq-steps">
+        <div class="panel-head">
+          <h2 id="heading-seq-steps">Sequence Steps</h2>
+          <button type="button" id="addStepBtn" class="btn primary">+ Add Step</button>
+        </div>
+
+        <div class="quick-add-row" role="group" aria-label="Quick add step">
+          <button type="button" class="preset-chip quick-add-btn" data-op="S">+ Set</button>
+          <button type="button" class="preset-chip quick-add-btn" data-op="H">+ Hold</button>
+          <button type="button" class="preset-chip quick-add-btn" data-op="C">+ Change To</button>
+          <button type="button" class="preset-chip quick-add-btn" data-op="B">+ Breathe</button>
+          <button type="button" class="preset-chip quick-add-btn" data-op="K">+ Sparkle</button>
+          <button type="button" class="preset-chip quick-add-btn" data-op="F">+ Flicker</button>
+        </div>
+
+        <p id="seqReorderStatus" role="status" class="visually-hidden"></p>
+        <ol id="seqStepList" class="seq-step-list"></ol>
+        <p id="seqEmptyMsg" class="hint" hidden>
+          No steps yet. Tap <strong>+ Set</strong>, <strong>+ Hold</strong>, or <strong>+ Change To</strong> above to start building your lighting pattern.
+        </p>
+      </section>
+    </div>
   </main>
 
+  <dialog id="stepDialog" class="step-dialog" aria-labelledby="stepDialogTitle">
+    <form method="dialog" id="stepForm" class="dialog-form">
+      <div class="panel-head">
+        <h2 id="stepDialogTitle">Add Step</h2>
+        <button type="button" id="closeDialogBtn" class="btn secondary" aria-label="Close dialog">Cancel</button>
+      </div>
+
+      <fieldset class="dialog-fieldset">
+        <legend>Command</legend>
+        <div class="op-grid" role="group" aria-label="Step command type">
+          <button type="button" class="op-card" data-op="S" aria-pressed="true">
+            <span class="op-title">Set</span>
+            <span class="op-sub">Instant color</span>
+          </button>
+          <button type="button" class="op-card" data-op="H" aria-pressed="false">
+            <span class="op-title">Hold</span>
+            <span class="op-sub">Wait / keep color</span>
+          </button>
+          <button type="button" class="op-card" data-op="C" aria-pressed="false">
+            <span class="op-title">Change To</span>
+            <span class="op-sub">Smooth fade</span>
+          </button>
+          <button type="button" class="op-card" data-op="B" aria-pressed="false">
+            <span class="op-title">Breathe</span>
+            <span class="op-sub">Gentle pulse</span>
+          </button>
+          <button type="button" class="op-card" data-op="K" aria-pressed="false">
+            <span class="op-title">Sparkle</span>
+            <span class="op-sub">Starlight glints</span>
+          </button>
+          <button type="button" class="op-card" data-op="F" aria-pressed="false">
+            <span class="op-title">Flicker</span>
+            <span class="op-sub">Candle hearth</span>
+          </button>
+        </div>
+      </fieldset>
+
+      <div id="stepColorSection" class="dialog-section">
+        <div class="panel-head">
+          <span class="field-label">Color</span>
+          <span id="stepRgbLabel" class="mono-pill">GB (0, 255, 255)</span>
+        </div>
+
+        <div class="channel-row" role="group" aria-label="RGB channel toggles">
+          <button type="button" id="chRBtn" class="ch-btn ch-r" aria-pressed="false">R</button>
+          <button type="button" id="chGBtn" class="ch-btn ch-g" aria-pressed="true">G</button>
+          <button type="button" id="chBBtn" class="ch-btn ch-b" aria-pressed="true">B</button>
+          <input type="color" id="stepColorPicker" value="#00ffff" aria-label="Custom step color">
+        </div>
+
+        <div class="preset-row" role="group" aria-label="Step color presets">
+          <button type="button" class="preset-chip step-preset" data-rgb="255,145,25">
+            <span class="chip-dot" style="--chip-color: rgb(255 145 25)" aria-hidden="true"></span>
+            <span>Gold</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="255,205,125">
+            <span class="chip-dot" style="--chip-color: rgb(255 205 125)" aria-hidden="true"></span>
+            <span>Candle</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="255,0,0">
+            <span class="chip-dot" style="--chip-color: rgb(255 0 0)" aria-hidden="true"></span>
+            <span>R</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="0,255,0">
+            <span class="chip-dot" style="--chip-color: rgb(0 255 0)" aria-hidden="true"></span>
+            <span>G</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="0,0,255">
+            <span class="chip-dot" style="--chip-color: rgb(0 0 255)" aria-hidden="true"></span>
+            <span>B</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="0,255,255">
+            <span class="chip-dot" style="--chip-color: rgb(0 255 255)" aria-hidden="true"></span>
+            <span>GB</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="255,255,255">
+            <span class="chip-dot" style="--chip-color: rgb(255 255 255)" aria-hidden="true"></span>
+            <span>RGB</span>
+          </button>
+          <button type="button" class="preset-chip step-preset" data-rgb="0,0,0">
+            <span class="chip-dot" style="--chip-color: rgb(0 0 0)" aria-hidden="true"></span>
+            <span>Off</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="stepDurationSection" class="dialog-section">
+        <div class="field-group">
+          <label for="stepDurationInput">Duration (seconds)</label>
+          <input type="number" id="stepDurationInput" min="0.1" max="600" step="0.1" value="3.0" required>
+        </div>
+        <div class="preset-row" role="group" aria-label="Duration shortcuts">
+          <button type="button" class="preset-chip dur-chip" data-sec="0.5">0.5s</button>
+          <button type="button" class="preset-chip dur-chip" data-sec="1">1s</button>
+          <button type="button" class="preset-chip dur-chip" data-sec="2">2s</button>
+          <button type="button" class="preset-chip dur-chip" data-sec="3">3s</button>
+          <button type="button" class="preset-chip dur-chip" data-sec="5">5s</button>
+          <button type="button" class="preset-chip dur-chip" data-sec="10">10s</button>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="submit" id="saveStepBtn" class="btn primary">Save Step</button>
+      </div>
+    </form>
+  </dialog>
+
   <footer class="app-footer">
-    <p>Arduino Uno PWM Pins 9, 10, 11 &middot; Serial &amp; Bluetooth at 9600 baud</p>
+    <p>Arduino Uno PWM Pins 9, 10, 11 &middot; Custom Sequences &amp; Bluetooth</p>
   </footer>
 </body>
 </html>
