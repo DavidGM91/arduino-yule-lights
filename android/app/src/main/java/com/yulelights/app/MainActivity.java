@@ -42,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -98,7 +99,20 @@ public class MainActivity extends AppCompatActivity {
                     WebView view,
                     WebResourceRequest request
             ) {
-                return assetLoader.shouldInterceptRequest(request.getUrl());
+                WebResourceResponse res = assetLoader.shouldInterceptRequest(request.getUrl());
+                if (res != null && request.getUrl() != null && request.getUrl().getPath() != null) {
+                    String path = request.getUrl().getPath().toLowerCase(Locale.ROOT);
+                    if (path.endsWith(".js")) {
+                        res.setMimeType("text/javascript");
+                    } else if (path.endsWith(".css")) {
+                        res.setMimeType("text/css");
+                    } else if (path.endsWith(".html")) {
+                        res.setMimeType("text/html");
+                    } else if (path.endsWith(".webmanifest")) {
+                        res.setMimeType("application/manifest+json");
+                    }
+                }
+                return res;
             }
         });
 
