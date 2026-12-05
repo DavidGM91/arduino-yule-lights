@@ -30,6 +30,8 @@
  *   S:<1-100>    -> Animation speed
  *   I:<0|1>      -> Output polarity (1 = active-LOW direct common-anode, 0 = active-HIGH MOSFET)
  *   SAVE         -> Save current settings to EEPROM
+ *   BTRATE:<n>   -> Set Bluetooth baud (9600, 19200, 38400, 57600, 115200)
+ *   BTCHECK      -> Check Pin 2 idle voltage & probe AT response across bauds
  *   ? or STATUS  -> Query current state
  */
 
@@ -55,9 +57,9 @@
 // Set to 0 if powering the strip from the real 5V rail or an external supply.
 #define USE_GPIO_5V_PIN 1
 
-const uint8_t PIN_RED = 9;
-const uint8_t PIN_GREEN = 10;
-const uint8_t PIN_BLUE = 11;
+const uint8_t PIN_RED = 10;
+const uint8_t PIN_GREEN = 11;
+const uint8_t PIN_BLUE = 9;
 const uint8_t PIN_STRIP_5V = 12;
 
 const uint8_t PIN_BT_RX = 2;     // Arduino RX <- HC-05 TXD
@@ -65,7 +67,7 @@ const uint8_t PIN_BT_TX = 4;     // Arduino TX -> voltage divider -> HC-05 RXD
 const uint8_t PIN_BT_STATE = 7;  // Optional HC-05 STATE pin
 
 const uint32_t SERIAL_BAUD = 9600;
-const uint16_t EEPROM_MAGIC = 0x5955; // "YU"
+const uint16_t EEPROM_MAGIC = 0x5956; // "YV"
 const int EEPROM_ADDR = 0;
 
 SoftwareSerial btSerial(PIN_BT_RX, PIN_BT_TX);
@@ -92,6 +94,7 @@ struct Settings {
   uint8_t brightness;
   uint8_t speed;
   uint8_t invertPwm;
+  uint32_t btBaud;
 };
 
 Settings cfg = {
@@ -101,7 +104,8 @@ Settings cfg = {
   255, 145, 25, // warm Yule gold tint
   210,        // brightness
   45,         // speed (1..100)
-  DEFAULT_INVERT_PWM
+  DEFAULT_INVERT_PWM,
+  9600UL      // default Bluetooth baud
 };
 
 // CIE / Gamma 2.2 lookup table for richer LED fades
@@ -249,6 +253,10 @@ void loadSettings() {
     if (cfg.speed > 100) cfg.speed = 100;
     cfg.power = cfg.power ? 1 : 0;
     cfg.invertPwm = cfg.invertPwm ? 1 : 0;
+    if (cfg.btBaud != 9600UL && cfg.btBaud != 19200UL && cfg.btBaud != 38400UL
+        && cfg.btBaud != 57600UL && cfg.btBaud != 115200UL) {
+      cfg.btBaud = 9600UL;
+    }
   }
 }
 
@@ -279,7 +287,51 @@ void printStatus(Stream& out) {
   out.print(F(",I="));
   out.print(cfg.invertPwm);
   out.print(F(",BT="));
-  out.println(btConnected);
+  out.print(btConnected);
+  out.print(F(",BAUD="));
+  out.println(cfg.btBaud);
+}
+
+void runBtDiagnostics() {
+  btSerial.end();
+  pinMode(PIN_BT_RX, INPUT); // No internal pullup so we measure real external drive
+  delayMicroseconds(50);
+  uint8_t highSamples = 0;
+  for (uint8_t i = 0; i < 20; i++) {
+    if (digitalRead(PIN_BT_RX) == HIGH) highSamples++;
+    delay(1);
+  }
+  Serial.print(F("DIAG:PIN2_EXT_HIGH="));
+  Serial.print(highSamples);
+  Serial.print(F("/20,BTBAUD="));
+  Serial.println(cfg.btBaud);
+
+  static const uint32_t probeRates[] = { 9600UL, 38400UL, 115200UL, 57600UL, 19200UL };
+  for (uint8_t i = 0; i < 5; i++) {
+    btSerial.begin(probeRates[i]);
+    while (btSerial.available()) btSerial.read();
+    btSerial.print(F("AT\r\n"));
+    delay(200);
+    Serial.print(F("DIAG:AT_"));
+    Serial.print(probeRates[i]);
+    Serial.print(F("="));
+    if (btSerial.available()) {
+      while (btSerial.available()) {
+        char c = (char)btSerial.read();
+        if (c >= 32 && c <= 126) Serial.write(c);
+        else {
+          Serial.print(F("\\x"));
+          if ((uint8_t)c < 16) Serial.print('0');
+          Serial.print((uint8_t)c, HEX);
+        }
+      }
+      Serial.println();
+    } else {
+      Serial.println(F("(none)"));
+    }
+    btSerial.end();
+  }
+  btSerial.begin(cfg.btBaud);
 }
 
 void sendStatusToBoth() {
@@ -354,6 +406,27 @@ void handleCommand(char* raw, Stream& source) {
   if (strcasecmp(raw, "SAVE") == 0) {
     saveSettings();
     sendStatusToBoth();
+    return;
+  }
+
+  if (strcasecmp(raw, "BTCHECK") == 0) {
+    runBtDiagnostics();
+    return;
+  }
+
+  if (strncasecmp(raw, "BTRATE:", 7) == 0) {
+    uint32_t rate = (uint32_t)atol(raw + 7);
+    if (rate == 9600UL || rate == 19200UL || rate == 38400UL
+        || rate == 57600UL || rate == 115200UL) {
+      cfg.btBaud = rate;
+      btLen = 0;
+      btSerial.end();
+      btSerial.begin(cfg.btBaud);
+      saveSettings();
+      sendStatusToBoth();
+    } else {
+      sendErr(source, F("BAD_BAUD"));
+    }
     return;
   }
 
@@ -458,14 +531,25 @@ void handleCommand(char* raw, Stream& source) {
   }
 }
 
-void pollStream(Stream& stream, char* buf, uint8_t& len) {
+void pollStream(Stream& stream, char* buf, uint8_t& len, bool isBt) {
   while (stream.available() > 0) {
     char ch = (char)stream.read();
-    if (ch == '\r') continue;
-    if (ch == '\n') {
-      buf[len] = '\0';
-      handleCommand(buf, stream);
-      len = 0;
+    if (isBt && ((uint8_t)ch < 32 || (uint8_t)ch > 126) && ch != '\r' && ch != '\n') {
+      Serial.print(F("[BT_BAD_HEX:0x"));
+      if ((uint8_t)ch < 16) Serial.print('0');
+      Serial.print((uint8_t)ch, HEX);
+      Serial.println(']');
+    }
+    if (ch == '\r' || ch == '\n') {
+      if (len > 0) {
+        buf[len] = '\0';
+        if (isBt) {
+          Serial.print(F("[BT_RX] "));
+          Serial.println(buf);
+        }
+        handleCommand(buf, stream);
+        len = 0;
+      }
     } else if (len < CMD_BUF_SIZE - 1) {
       buf[len++] = ch;
     }
@@ -611,7 +695,7 @@ void setup() {
 #endif
 
   Serial.begin(SERIAL_BAUD);
-  btSerial.begin(SERIAL_BAUD);
+  btSerial.begin(cfg.btBaud);
 
   // Brief settle & announce initial status
   delay(50);
@@ -619,7 +703,7 @@ void setup() {
 }
 
 void loop() {
-  pollStream(Serial, usbBuf, usbLen);
-  pollStream(btSerial, btBuf, btLen);
+  pollStream(Serial, usbBuf, usbLen, false);
+  pollStream(btSerial, btBuf, btLen, true);
   updateAnimation(millis());
 }
