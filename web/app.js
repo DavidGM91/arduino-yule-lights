@@ -270,7 +270,7 @@ function queueCommand(key, command, immediate = false) {
         break;
       }
     }
-  }, 55);
+  }, 95);
 }
 
 function switchTransport(nextTransport) {

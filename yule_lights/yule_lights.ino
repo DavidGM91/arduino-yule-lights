@@ -105,7 +105,7 @@ Settings cfg = {
   210,        // brightness
   45,         // speed (1..100)
   DEFAULT_INVERT_PWM,
-  9600UL      // default Bluetooth baud
+  38400UL     // matched BC417/HC-05 module baud rate
 };
 
 // CIE / Gamma 2.2 lookup table for richer LED fades
@@ -539,6 +539,8 @@ void pollStream(Stream& stream, char* buf, uint8_t& len, bool isBt) {
       if ((uint8_t)ch < 16) Serial.print('0');
       Serial.print((uint8_t)ch, HEX);
       Serial.println(']');
+      len = 0; // Discard partial corrupted line so next command parses cleanly
+      continue;
     }
     if (ch == '\r' || ch == '\n') {
       if (len > 0) {
