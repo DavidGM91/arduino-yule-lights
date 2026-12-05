@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0e1b14">
+  <title>Yule Tree Lights Controller</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link visually-hidden" href="#main-controls">Skip to light controls</a>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <svg class="tree-badge" viewBox="0 0 64 72" aria-hidden="true">
+          <polygon class="tree-star" points="32,3 35,11 43,11 37,16 39,24 32,19 25,24 27,16 21,11 29,11" />
+          <polygon class="tree-foliage" points="32,14 48,34 40,34 52,48 43,48 56,62 8,62 21,48 12,48 24,34 16,34" />
+          <rect class="tree-trunk" x="28" y="62" width="8" height="8" rx="1.5" />
+          <circle class="tree-bulb bulb-1" cx="32" cy="27" r="2.6" />
+          <circle class="tree-bulb bulb-2" cx="24" cy="40" r="2.6" />
+          <circle class="tree-bulb bulb-3" cx="39" cy="41" r="2.6" />
+          <circle class="tree-bulb bulb-4" cx="21" cy="55" r="2.6" />
+          <circle class="tree-bulb bulb-5" cx="33" cy="53" r="2.6" />
+          <circle class="tree-bulb bulb-6" cx="44" cy="56" r="2.6" />
+        </svg>
+        <div>
+          <h1>Yule Tree Lights</h1>
+          <p class="subtitle">Arduino Uno RGB Controller</p>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        id="powerBtn"
+        class="power-btn"
+        aria-pressed="true"
+      >
+        <span class="power-dot" aria-hidden="true"></span>
+        <span id="powerBtnText">Lights On</span>
+      </button>
+    </div>
+
+    <div class="status-bar" aria-live="polite" aria-atomic="true">
+      <span id="connIndicator" class="conn-dot" aria-hidden="true"></span>
+      <span id="statusText">Ready — choose a connection method below.</span>
+    </div>
+  </header>
+
+  <main id="main-controls" class="app-main" tabindex="-1">
+    <section class="panel" aria-labelledby="heading-connection">
+      <div class="panel-head">
+        <h2 id="heading-connection">Connection</h2>
+        <span id="transportBadge" class="badge">Disconnected</span>
+      </div>
+
+      <div class="transport-tabs" role="group" aria-label="Connection transport">
+        <button type="button" class="tab-btn" id="modeClassicBtn" aria-pressed="false" hidden>
+          Bluetooth Classic (App)
+        </button>
+        <button type="button" class="tab-btn" id="modeBridgeBtn" aria-pressed="true">
+          Wi-Fi Bridge (HC-05 / USB)
+        </button>
+        <button type="button" class="tab-btn" id="modeBleBtn" aria-pressed="false">
+          Web Bluetooth (BLE)
+        </button>
+        <button type="button" class="tab-btn" id="modeSerialBtn" aria-pressed="false">
+          USB Serial (Desktop)
+        </button>
+      </div>
+
+      <div id="classicControls" class="conn-panel" hidden>
+        <p class="hint">
+          Direct Bluetooth Classic (SPP) connection for your <strong>BC417 / HC-05</strong> module.
+          Pair the module once in Android Bluetooth settings, then choose it below.
+        </p>
+        <div class="bridge-row">
+          <div class="field-group">
+            <label for="btDeviceSelect">Paired Bluetooth Device</label>
+            <select id="btDeviceSelect">
+              <option value="">Tap Refresh to load paired devices...</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="refreshBtBtn" class="btn secondary">Refresh</button>
+            <button type="button" id="pairBtBtn" class="btn secondary">BT Settings</button>
+            <button type="button" id="connectClassicBtn" class="btn primary">Connect</button>
+            <button type="button" id="disconnectClassicBtn" class="btn secondary" hidden>Disconnect</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="bridgeControls" class="conn-panel">
+        <p class="hint">
+          Recommended for your <strong>BC417 (HC-05)</strong> module or USB-connected Arduino Uno:
+          run <code>bridge/server.py</code> on your PC and open this page in Android Chrome over Wi-Fi.
+        </p>
+        <div class="bridge-row">
+          <div class="field-group">
+            <label for="portSelect">Arduino / Bluetooth COM Port</label>
+            <select id="portSelect">
+              <option value="">Auto-detect / loading...</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="refreshPortsBtn" class="btn secondary">Refresh</button>
+            <button type="button" id="connectBridgeBtn" class="btn primary">Connect</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="bleControls" class="conn-panel" hidden>
+        <p class="hint">
+          <strong>Hardware note:</strong> Android Chrome Web Bluetooth only supports BLE modules
+          (HM-10 / AT-09, service <code>0xFFE0</code> or Nordic UART). Classic Bluetooth modules
+          with chip <code>BC417</code> (HC-05) use SPP and will not appear in the BLE picker — use
+          <strong>Wi-Fi Bridge</strong> above for BC417.
+        </p>
+        <div class="btn-row">
+          <button type="button" id="connectBleBtn" class="btn primary">Scan BLE Device</button>
+          <button type="button" id="disconnectBleBtn" class="btn secondary" hidden>Disconnect</button>
+        </div>
+      </div>
+
+      <div id="serialControls" class="conn-panel" hidden>
+        <p class="hint">
+          Direct Chrome Web Serial for desktop browsers connected via USB or a paired outgoing
+          Bluetooth COM port.
+        </p>
+        <div class="btn-row">
+          <button type="button" id="connectSerialBtn" class="btn primary">Choose Serial Port</button>
+          <button type="button" id="disconnectSerialBtn" class="btn secondary" hidden>Disconnect</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="heading-effects">
+      <div class="panel-head">
+        <h2 id="heading-effects">Yule Effects</h2>
+        <span id="activeModeLabel" class="badge">YULE</span>
+      </div>
+
+      <div class="mode-grid" id="modeGrid" role="group" aria-label="Lighting effects">
+        <button type="button" class="mode-card" data-mode="YULE" aria-pressed="true">
+          <span class="mode-swatch swatch-yule" aria-hidden="true"></span>
+          <span class="mode-name">Yule Cycle</span>
+          <span class="mode-desc">Gold, pine &amp; holly</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="FIRE" aria-pressed="false">
+          <span class="mode-swatch swatch-fire" aria-hidden="true"></span>
+          <span class="mode-name">Hearth Fire</span>
+          <span class="mode-desc">Cozy ember flicker</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="SOLID" aria-pressed="false">
+          <span class="mode-swatch swatch-solid" aria-hidden="true"></span>
+          <span class="mode-name">Solid Glow</span>
+          <span class="mode-desc">Steady custom color</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="TWINKLE" aria-pressed="false">
+          <span class="mode-swatch swatch-twinkle" aria-hidden="true"></span>
+          <span class="mode-name">Starlight</span>
+          <span class="mode-desc">Gentle glinting sparks</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="BREATHE" aria-pressed="false">
+          <span class="mode-swatch swatch-breathe" aria-hidden="true"></span>
+          <span class="mode-name">Candle Breathe</span>
+          <span class="mode-desc">Calm pulsing glow</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="AURORA" aria-pressed="false">
+          <span class="mode-swatch swatch-aurora" aria-hidden="true"></span>
+          <span class="mode-name">Winter Aurora</span>
+          <span class="mode-desc">Northern sky drift</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="CANDY" aria-pressed="false">
+          <span class="mode-swatch swatch-candy" aria-hidden="true"></span>
+          <span class="mode-name">Holly &amp; Snow</span>
+          <span class="mode-desc">Red, white &amp; green</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="RAINBOW" aria-pressed="false">
+          <span class="mode-swatch swatch-rainbow" aria-hidden="true"></span>
+          <span class="mode-name">Prism Wheel</span>
+          <span class="mode-desc">Full RGB spectrum</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="heading-levels">
+      <h2 id="heading-levels">Brightness &amp; Speed</h2>
+
+      <div class="sliders-stack">
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <label for="brightnessRange">Master Brightness</label>
+            <output id="brightnessValue" for="brightnessRange">82%</output>
+          </div>
+          <input
+            type="range"
+            id="brightnessRange"
+            min="0"
+            max="255"
+            step="1"
+            value="210"
+            aria-valuetext="82%"
+          >
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <label for="speedRange">Animation Speed</label>
+            <output id="speedValue" for="speedRange">45%</output>
+          </div>
+          <input
+            type="range"
+            id="speedRange"
+            min="1"
+            max="100"
+            step="1"
+            value="45"
+            aria-valuetext="45%"
+          >
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="heading-color">
+      <div class="panel-head">
+        <h2 id="heading-color">Color &amp; Tint</h2>
+        <span id="rgbReadout" class="mono-pill">255, 145, 25</span>
+      </div>
+
+      <div class="color-picker-row">
+        <label for="colorPicker" class="picker-label">
+          <span>Custom Color</span>
+          <span class="picker-sub">Applies Solid mode</span>
+        </label>
+        <input type="color" id="colorPicker" value="#ff9119">
+      </div>
+
+      <div class="preset-row" role="group" aria-label="Festive color presets">
+        <button type="button" class="preset-chip" data-rgb="255,145,25">
+          <span class="chip-dot" style="--chip-color: rgb(255 145 25)" aria-hidden="true"></span>
+          <span>Yule Gold</span>
+        </button>
+        <button type="button" class="preset-chip" data-rgb="255,205,125">
+          <span class="chip-dot" style="--chip-color: rgb(255 205 125)" aria-hidden="true"></span>
+          <span>Warm Candle</span>
+        </button>
+        <button type="button" class="preset-chip" data-rgb="230,20,24">
+          <span class="chip-dot" style="--chip-color: rgb(230 20 24)" aria-hidden="true"></span>
+          <span>Holly Red</span>
+        </button>
+        <button type="button" class="preset-chip" data-rgb="18,195,48">
+          <span class="chip-dot" style="--chip-color: rgb(18 195 48)" aria-hidden="true"></span>
+          <span>Pine Green</span>
+        </button>
+        <button type="button" class="preset-chip" data-rgb="30,145,255">
+          <span class="chip-dot" style="--chip-color: rgb(30 145 255)" aria-hidden="true"></span>
+          <span>Winter Ice</span>
+        </button>
+        <button type="button" class="preset-chip" data-rgb="165,45,245">
+          <span class="chip-dot" style="--chip-color: rgb(165 45 245)" aria-hidden="true"></span>
+          <span>Plum Frost</span>
+        </button>
+        <button type="button" class="preset-chip" data-rgb="255,240,225">
+          <span class="chip-dot" style="--chip-color: rgb(255 240 225)" aria-hidden="true"></span>
+          <span>Snow White</span>
+        </button>
+      </div>
+
+      <div class="sliders-stack rgb-sliders">
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <label for="redRange">Red (Pin 9)</label>
+            <output id="redValue" for="redRange">255</output>
+          </div>
+          <input type="range" id="redRange" class="slider-red" min="0" max="255" value="255">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <label for="greenRange">Green (Pin 10)</label>
+            <output id="greenValue" for="greenRange">145</output>
+          </div>
+          <input type="range" id="greenRange" class="slider-green" min="0" max="255" value="145">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <label for="blueRange">Blue (Pin 11)</label>
+            <output id="blueValue" for="blueRange">25</output>
+          </div>
+          <input type="range" id="blueRange" class="slider-blue" min="0" max="255" value="25">
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="heading-hardware">
+      <h2 id="heading-hardware">Hardware &amp; Persistence</h2>
+      <p class="hint">
+        Direct Common-Anode mode (active-LOW) is for a <code>5V, R, G, B</code> strip wired with
+        series resistors directly to Arduino pins 9/10/11. Switch to MOSFET / Transistor mode
+        (active-HIGH) if you add low-side drivers later.
+      </p>
+
+      <div class="hw-actions">
+        <button type="button" id="polarityBtn" class="btn secondary" aria-pressed="true">
+          Output: Direct Common-Anode (Active-LOW)
+        </button>
+        <button type="button" id="saveEepromBtn" class="btn primary">
+          Save Startup Defaults
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>Arduino Uno PWM Pins 9, 10, 11 &middot; Serial &amp; Bluetooth at 9600 baud</p>
+  </footer>
+</body>
+</html>

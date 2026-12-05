@@ -1,0 +1,9 @@
+{
+  "name": "Yule Tree Lights",
+  "short_name": "Yule Lights",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0c1711",
+  "theme_color": "#0e1b14",
+  "description": "Companion controller for Arduino Uno Yule tree RGB lights"
+}
