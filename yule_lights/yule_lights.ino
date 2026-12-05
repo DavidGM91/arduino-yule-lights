@@ -25,14 +25,16 @@
  *   P:0          -> Power OFF
  *   C:r,g,b      -> Solid color (0-255 each)
  *   T:r,g,b      -> Tint color without leaving current effect (0-255 each)
- *   M:<MODE>     -> Effect: SOLID, YULE, FIRE, RAINBOW, TWINKLE, BREATHE, AURORA, CANDY, CUSTOM
+ *   M:<MODE>     -> Effect: SOLID, YULE, FIRE, RAINBOW, TWINKLE, BREATHE, AURORA, CANDY, CUSTOM, SHUFFLE
  *   B:<0-255>    -> Master brightness
  *   S:<1-100>    -> Animation speed
  *   I:<0|1>      -> Output polarity (1 = active-LOW direct common-anode, 0 = active-HIGH MOSFET)
- *   SEQCLR       -> Clear custom sequence steps
- *   SEQADD:<op>,<r>,<g>,<b>,<ds> -> Add step (op: S/H/C/B/K/F, ds in 0.1s units)
- *   SEQPLAY:<0|1> -> Play custom sequence (1 = loop, 0 = play once)
- *   SEQ?         -> Dump current custom sequence steps
+ *   SEQCLR       -> Clear all custom sequence slots (or SEQCLR:<slot> for 0-5)
+ *   SEQSLOT:<n>  -> Select target custom slot (0-5) for SEQADD / SEQLOOP
+ *   SEQLOOP:<n>,<0|1> -> Set loop flag for slot n
+ *   SEQADD:<op>,<r>,<g>,<b>,<ds> -> Add step to target slot (op: S/H/C/B/K/F, ds in 0.1s)
+ *   SEQPLAY:<0|1> -> Play target slot (or SEQPLAY:<slot>,<0|1>)
+ *   SEQ?         -> Dump current active custom slot steps
  *   SAVE         -> Save current settings & sequence to EEPROM
  *   BTRATE:<n>   -> Set Bluetooth baud (9600, 19200, 38400, 57600, 115200)
  *   BTCHECK      -> Check Pin 2 idle voltage & probe AT response across bauds
@@ -74,8 +76,9 @@ const uint32_t SERIAL_BAUD = 9600;
 const uint16_t EEPROM_MAGIC = 0x5956; // "YV"
 const int EEPROM_ADDR = 0;
 const int EEPROM_SEQ_ADDR = 32;
-const uint16_t SEQ_MAGIC = 0x5351; // "SQ"
-const uint8_t MAX_SEQ_STEPS = 40;
+const uint16_t SEQ_MAGIC = 0x5352; // "SR"
+const uint8_t MAX_CUSTOM_SLOTS = 6;
+const uint8_t MAX_POOL_STEPS = 60;
 
 SoftwareSerial btSerial(PIN_BT_RX, PIN_BT_TX);
 
@@ -89,6 +92,7 @@ enum LightMode : uint8_t {
   MODE_AURORA,
   MODE_CANDY,
   MODE_CUSTOM,
+  MODE_SHUFFLE,
   MODE_COUNT
 };
 
@@ -110,11 +114,14 @@ struct SeqStep {
   uint16_t durationDs;
 };
 
-struct SequenceStore {
+struct MultiSeqStore {
   uint16_t magic;
-  uint8_t loop;
-  uint8_t count;
-  SeqStep steps[MAX_SEQ_STEPS];
+  uint8_t activeSlot;
+  uint8_t totalSteps;
+  uint8_t slotOffset[MAX_CUSTOM_SLOTS];
+  uint8_t slotLen[MAX_CUSTOM_SLOTS];
+  uint8_t slotLoop[MAX_CUSTOM_SLOTS];
+  SeqStep steps[MAX_POOL_STEPS];
 };
 
 struct Settings {
@@ -176,18 +183,31 @@ const char* const MODE_NAMES[MODE_COUNT] = {
   "BREATHE",
   "AURORA",
   "CANDY",
-  "CUSTOM"
+  "CUSTOM",
+  "SHUFFLE"
 };
 
-SequenceStore seq;
+MultiSeqStore seq;
+uint8_t uploadSlot = 0;
 uint8_t seqIdx = 0;
 uint32_t seqStepStartMs = 0;
 RGB seqCurrent = { 0, 255, 255 };
 RGB seqFrom = { 0, 255, 255 };
 bool seqDone = false;
+bool seqCompletedLoop = false;
 uint32_t seqFxMs = 0;
 uint8_t seqSpark = 0;
 uint8_t seqFlicker = 180;
+
+// Shuffle All state
+uint8_t shuffleSubMode = MODE_YULE;
+uint8_t shuffleLastChoice = 255;
+uint32_t shuffleStartMs = 0;
+uint32_t shuffleDurationMs = 15000UL;
+RGB shuffleTint = { 255, 145, 25 };
+RGB shuffleLastFrame = { 255, 145, 25 };
+RGB shuffleBlendFrom = { 255, 145, 25 };
+bool shuffleBlending = false;
 
 // Fixed-size serial line buffers (avoids heap fragmentation)
 const uint8_t CMD_BUF_SIZE = 48;
@@ -291,23 +311,134 @@ void outputRGB(RGB c) {
 void resetSeqPlayback(uint32_t now) {
   seqIdx = 0;
   seqStepStartMs = now;
-  seqDone = (seq.count == 0);
-  if (seq.count > 0 && seq.steps[0].op == OP_SET) {
-    seqCurrent = { seq.steps[0].r, seq.steps[0].g, seq.steps[0].b };
+  uint8_t len = seq.slotLen[seq.activeSlot];
+  seqDone = (len == 0);
+  seqCompletedLoop = false;
+  if (len > 0) {
+    const SeqStep& first = seq.steps[seq.slotOffset[seq.activeSlot]];
+    if (first.op == OP_SET) {
+      seqCurrent = { first.r, first.g, first.b };
+    }
   }
   seqFrom = seqCurrent;
 }
 
-void loadDefaultSequence() {
+void seqClearAll() {
   seq.magic = SEQ_MAGIC;
-  seq.loop = 1;
-  seq.count = 5;
-  seq.steps[0] = { OP_SET,       0, 255, 255,  0 }; // Set(GB)
-  seq.steps[1] = { OP_HOLD,      0,   0,   0, 30 }; // Hold(3s)
-  seq.steps[2] = { OP_CHANGE_TO, 255, 255, 255, 20 }; // ChangeTo(RGB, 2s)
-  seq.steps[3] = { OP_HOLD,      0,   0,   0, 30 }; // Hold(3s)
-  seq.steps[4] = { OP_CHANGE_TO, 255, 145, 25, 20 }; // ChangeTo(Gold, 2s)
+  seq.activeSlot = 0;
+  seq.totalSteps = 0;
+  uploadSlot = 0;
+  for (uint8_t i = 0; i < MAX_CUSTOM_SLOTS; i++) {
+    seq.slotOffset[i] = 0;
+    seq.slotLen[i] = 0;
+    seq.slotLoop[i] = 1;
+  }
+}
+
+void seqClearSlot(uint8_t s) {
+  if (s >= MAX_CUSTOM_SLOTS) return;
+  uint8_t off = seq.slotOffset[s];
+  uint8_t len = seq.slotLen[s];
+  if (len > 0) {
+    uint8_t tailStart = off + len;
+    uint8_t tailCount = seq.totalSteps - tailStart;
+    if (tailCount > 0) {
+      memmove(&seq.steps[off], &seq.steps[tailStart], tailCount * sizeof(SeqStep));
+    }
+    seq.totalSteps -= len;
+    seq.slotLen[s] = 0;
+    for (uint8_t k = 0; k < MAX_CUSTOM_SLOTS; k++) {
+      if (k != s && seq.slotLen[k] > 0 && seq.slotOffset[k] >= tailStart) {
+        seq.slotOffset[k] -= len;
+      }
+    }
+  }
+  seq.slotOffset[s] = seq.totalSteps;
+}
+
+bool seqAppendStep(uint8_t s, const SeqStep& st) {
+  if (s >= MAX_CUSTOM_SLOTS || seq.totalSteps >= MAX_POOL_STEPS) return false;
+  if (seq.slotLen[s] == 0) {
+    seq.slotOffset[s] = seq.totalSteps;
+    seq.steps[seq.totalSteps++] = st;
+    seq.slotLen[s] = 1;
+    return true;
+  }
+  uint8_t insertPos = seq.slotOffset[s] + seq.slotLen[s];
+  uint8_t tailCount = seq.totalSteps - insertPos;
+  if (tailCount > 0) {
+    memmove(&seq.steps[insertPos + 1], &seq.steps[insertPos], tailCount * sizeof(SeqStep));
+    for (uint8_t k = 0; k < MAX_CUSTOM_SLOTS; k++) {
+      if (k != s && seq.slotLen[k] > 0 && seq.slotOffset[k] >= insertPos) {
+        seq.slotOffset[k]++;
+      }
+    }
+  }
+  seq.steps[insertPos] = st;
+  seq.slotLen[s]++;
+  seq.totalSteps++;
+  return true;
+}
+
+void loadDefaultSequence() {
+  seqClearAll();
+  seqAppendStep(0, { OP_SET,       0, 255, 255,  0 }); // Set(GB)
+  seqAppendStep(0, { OP_HOLD,      0,   0,   0, 30 }); // Hold(3s)
+  seqAppendStep(0, { OP_CHANGE_TO, 255, 255, 255, 20 }); // ChangeTo(RGB, 2s)
+  seqAppendStep(0, { OP_HOLD,      0,   0,   0, 30 }); // Hold(3s)
+  seqAppendStep(0, { OP_CHANGE_TO, 255, 145, 25, 20 }); // ChangeTo(Gold, 2s)
   resetSeqPlayback(millis());
+}
+
+void pickNextShuffle(uint32_t now) {
+  // Candidates: 7 default animated modes (0..6) + up to 6 custom slots (7..12)
+  const uint8_t DEFAULT_MODES[7] = {
+    MODE_YULE, MODE_FIRE, MODE_RAINBOW, MODE_TWINKLE, MODE_BREATHE, MODE_AURORA, MODE_CANDY
+  };
+  uint8_t candidates[7 + MAX_CUSTOM_SLOTS];
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < 7; i++) {
+    candidates[count++] = i;
+  }
+  for (uint8_t s = 0; s < MAX_CUSTOM_SLOTS; s++) {
+    if (seq.slotLen[s] > 0) {
+      candidates[count++] = (uint8_t)(7 + s);
+    }
+  }
+
+  uint8_t choice = candidates[0];
+  if (count > 1) {
+    rngState ^= (uint8_t)(now & 0xFFU);
+    uint8_t idx = (uint8_t)(fastRandom() % count);
+    if (candidates[idx] == shuffleLastChoice) {
+      idx = (uint8_t)((idx + 1) % count);
+    }
+    choice = candidates[idx];
+  }
+  shuffleLastChoice = choice;
+  shuffleStartMs = now;
+  shuffleBlendFrom = shuffleLastFrame;
+  shuffleBlending = true;
+
+  if (choice < 7) {
+    shuffleSubMode = DEFAULT_MODES[choice];
+    shuffleDurationMs = 12000UL + (uint32_t)(fastRandom() % 9) * 1000UL; // 12s..20s
+    static const RGB tints[6] = {
+      { 255, 145,  25 }, // Yule Gold
+      { 230,  20,  24 }, // Holly Red
+      {  18, 195,  48 }, // Pine Green
+      {  30, 145, 255 }, // Winter Ice
+      { 165,  45, 245 }, // Plum Frost
+      { 255, 205, 125 }  // Warm Candle
+    };
+    shuffleTint = tints[fastRandom() % 6];
+  } else {
+    uint8_t slot = (uint8_t)(choice - 7);
+    shuffleSubMode = MODE_CUSTOM;
+    seq.activeSlot = slot;
+    resetSeqPlayback(now);
+    shuffleDurationMs = 24000UL; // cap very long custom sequences
+  }
 }
 
 void loadSettings() {
@@ -325,11 +456,22 @@ void loadSettings() {
     }
   }
 
-  SequenceStore storedSeq;
+  MultiSeqStore storedSeq;
   EEPROM.get(EEPROM_SEQ_ADDR, storedSeq);
-  if (storedSeq.magic == SEQ_MAGIC && storedSeq.count <= MAX_SEQ_STEPS) {
+  bool seqOk = (storedSeq.magic == SEQ_MAGIC
+                && storedSeq.activeSlot < MAX_CUSTOM_SLOTS
+                && storedSeq.totalSteps <= MAX_POOL_STEPS);
+  if (seqOk) {
+    for (uint8_t i = 0; i < MAX_CUSTOM_SLOTS; i++) {
+      if ((uint16_t)storedSeq.slotOffset[i] + (uint16_t)storedSeq.slotLen[i] > storedSeq.totalSteps) {
+        seqOk = false;
+        break;
+      }
+      storedSeq.slotLoop[i] = storedSeq.slotLoop[i] ? 1 : 0;
+    }
+  }
+  if (seqOk) {
     seq = storedSeq;
-    seq.loop = seq.loop ? 1 : 0;
     resetSeqPlayback(millis());
   } else {
     loadDefaultSequence();
@@ -368,12 +510,17 @@ bool parseSeqOpChar(char ch, uint8_t& opOut) {
 }
 
 void printSequence(Stream& out) {
-  out.print(F("SEQ:LOOP="));
-  out.print(seq.loop);
+  uint8_t s = seq.activeSlot;
+  uint8_t off = seq.slotOffset[s];
+  uint8_t len = seq.slotLen[s];
+  out.print(F("SEQ:SLOT="));
+  out.print(s);
+  out.print(F(",LOOP="));
+  out.print(seq.slotLoop[s]);
   out.print(F(",N="));
-  out.println(seq.count);
-  for (uint8_t i = 0; i < seq.count; i++) {
-    const SeqStep& st = seq.steps[i];
+  out.println(len);
+  for (uint8_t i = 0; i < len; i++) {
+    const SeqStep& st = seq.steps[off + i];
     out.print(F("SEQSTEP:"));
     out.print(i);
     out.print(',');
@@ -561,9 +708,56 @@ void handleCommand(char* raw, Stream& source) {
   }
 
   if (strcasecmp(raw, "SEQCLR") == 0) {
-    seq.count = 0;
+    seqClearAll();
     resetSeqPlayback(millis());
     source.println(F("OK:SEQCLR"));
+    return;
+  }
+
+  if (strncasecmp(raw, "SEQCLR:", 7) == 0) {
+    if (strcasecmp(raw + 7, "ALL") == 0) {
+      seqClearAll();
+    } else {
+      long slot = atol(raw + 7);
+      if (slot < 0 || slot >= MAX_CUSTOM_SLOTS) {
+        sendErr(source, F("BAD_SLOT"));
+        return;
+      }
+      uploadSlot = (uint8_t)slot;
+      seqClearSlot(uploadSlot);
+    }
+    resetSeqPlayback(millis());
+    source.println(F("OK:SEQCLR"));
+    return;
+  }
+
+  if (strncasecmp(raw, "SEQSLOT:", 8) == 0) {
+    long slot = atol(raw + 8);
+    if (slot < 0 || slot >= MAX_CUSTOM_SLOTS) {
+      sendErr(source, F("BAD_SLOT"));
+      return;
+    }
+    uploadSlot = (uint8_t)slot;
+    source.print(F("OK:SEQSLOT="));
+    source.println(uploadSlot);
+    return;
+  }
+
+  if (strncasecmp(raw, "SEQLOOP:", 8) == 0) {
+    char* comma = strchr(raw + 8, ',');
+    if (!comma) {
+      sendErr(source, F("BAD_FORMAT"));
+      return;
+    }
+    *comma = '\0';
+    long slot = atol(raw + 8);
+    if (slot < 0 || slot >= MAX_CUSTOM_SLOTS) {
+      sendErr(source, F("BAD_SLOT"));
+      return;
+    }
+    seq.slotLoop[slot] = (comma[1] == '0') ? 0 : 1;
+    source.print(F("OK:SEQLOOP="));
+    source.println(seq.slotLoop[slot]);
     return;
   }
 
@@ -573,23 +767,34 @@ void handleCommand(char* raw, Stream& source) {
   }
 
   if (strncasecmp(raw, "SEQADD:", 7) == 0) {
-    if (seq.count >= MAX_SEQ_STEPS) {
-      sendErr(source, F("SEQ_FULL"));
-      return;
-    }
     SeqStep step;
     if (!parseSeqAdd(raw + 7, step)) {
       sendErr(source, F("BAD_SEQ_STEP"));
       return;
     }
-    seq.steps[seq.count++] = step;
+    if (!seqAppendStep(uploadSlot, step)) {
+      sendErr(source, F("SEQ_FULL"));
+      return;
+    }
     source.print(F("OK:SEQADD="));
-    source.println(seq.count);
+    source.println(seq.slotLen[uploadSlot]);
     return;
   }
 
   if (strncasecmp(raw, "SEQPLAY:", 8) == 0) {
-    seq.loop = (raw[8] == '0') ? 0 : 1;
+    const char* arg = raw + 8;
+    char* comma = strchr(arg, ',');
+    if (comma) {
+      *comma = '\0';
+      long slot = atol(arg);
+      if (slot >= 0 && slot < MAX_CUSTOM_SLOTS) {
+        seq.activeSlot = (uint8_t)slot;
+      }
+      seq.slotLoop[seq.activeSlot] = (comma[1] == '0') ? 0 : 1;
+    } else {
+      seq.activeSlot = uploadSlot;
+      seq.slotLoop[seq.activeSlot] = (arg[0] == '0') ? 0 : 1;
+    }
     resetSeqPlayback(millis());
     cfg.mode = MODE_CUSTOM;
     cfg.power = 1;
@@ -678,6 +883,8 @@ void handleCommand(char* raw, Stream& source) {
       cfg.power = 1;
       if (m == MODE_CUSTOM) {
         resetSeqPlayback(millis());
+      } else if (m == MODE_SHUFFLE) {
+        pickNextShuffle(millis());
       }
       sendStatusToBoth();
       break;
@@ -752,17 +959,25 @@ void pollStream(Stream& stream, char* buf, uint8_t& len, bool isBt) {
 void advanceSeqStep(uint32_t now) {
   seqStepStartMs = now;
   seqFrom = seqCurrent;
-  if (seqIdx + 1 < seq.count) {
+  uint8_t s = seq.activeSlot;
+  uint8_t len = seq.slotLen[s];
+  if (seqIdx + 1 < len) {
     seqIdx++;
-  } else if (seq.loop) {
-    seqIdx = 0;
   } else {
-    seqDone = true;
+    seqCompletedLoop = true;
+    if (seq.slotLoop[s]) {
+      seqIdx = 0;
+    } else {
+      seqDone = true;
+    }
   }
 }
 
 RGB evalCustomSequence(uint32_t now) {
-  if (seq.count == 0) {
+  uint8_t s = seq.activeSlot;
+  uint8_t off = seq.slotOffset[s];
+  uint8_t len = seq.slotLen[s];
+  if (len == 0) {
     return { cfg.r, cfg.g, cfg.b };
   }
   if (seqDone) {
@@ -770,9 +985,9 @@ RGB evalCustomSequence(uint32_t now) {
   }
 
   uint8_t safety = 0;
-  while (safety < seq.count && !seqDone) {
+  while (safety < len && !seqDone) {
     safety++;
-    const SeqStep& st = seq.steps[seqIdx];
+    const SeqStep& st = seq.steps[off + seqIdx];
     uint32_t durMs = (uint32_t)st.durationDs * 100UL;
     uint32_t elapsed = now - seqStepStartMs;
 
@@ -851,6 +1066,87 @@ RGB evalCustomSequence(uint32_t now) {
   return seqCurrent;
 }
 
+RGB evalBuiltInMode(uint8_t mode, RGB tint, uint32_t now, uint16_t phase16, uint8_t phase8) {
+  switch (mode) {
+    case MODE_SOLID:
+      return tint;
+
+    case MODE_YULE: {
+      static const RGB yulePalette[] = {
+        { 255, 145, 20 },  // Warm Yule gold
+        {  18, 185, 45 },  // Pine evergreen
+        { 225,  18, 22 },  // Holly berry red
+        { 255, 190, 95 },  // Soft candlelight
+        { 255,  95, 10 }   // Amber ember
+      };
+      return samplePalette(yulePalette, 5, phase16);
+    }
+
+    case MODE_FIRE: {
+      uint16_t interval = (uint16_t)(120 - cfg.speed);
+      if (now - lastStepMs >= interval) {
+        lastStepMs = now;
+        uint8_t target = (uint8_t)(130 + (fastRandom() % 126));
+        fireLevel = (uint8_t)(((uint16_t)fireLevel * 2 + target) / 3);
+      }
+      uint8_t r = fireLevel;
+      uint8_t g = (uint8_t)(((uint16_t)fireLevel * (75 + (fastRandom() % 35))) / 255U);
+      uint8_t b = (uint8_t)(fireLevel > 220 ? (fireLevel - 220) / 3 : 0);
+      return { r, g, b };
+    }
+
+    case MODE_RAINBOW:
+      return wheelRGB(phase8);
+
+    case MODE_TWINKLE: {
+      uint16_t interval = (uint16_t)(110 - (cfg.speed * 8) / 10);
+      if (now - lastStepMs >= interval) {
+        lastStepMs = now;
+        if (fastRandom() > 218) {
+          twinkleSpark = 255;
+        }
+      }
+      if (twinkleSpark > 14) twinkleSpark -= 14;
+      else twinkleSpark = 0;
+      RGB base = { (uint8_t)(tint.r / 3), (uint8_t)(tint.g / 3), (uint8_t)(tint.b / 3) };
+      RGB sparkColor = { 255, 235, 195 };
+      return lerpRGB(base, sparkColor, twinkleSpark);
+    }
+
+    case MODE_BREATHE: {
+      uint8_t level = triWave8(phase8);
+      uint8_t breath = (uint8_t)(18 + ((uint16_t)level * 237U) / 255U);
+      return { scale8(tint.r, breath), scale8(tint.g, breath), scale8(tint.b, breath) };
+    }
+
+    case MODE_AURORA: {
+      static const RGB auroraPalette[] = {
+        {  10, 220, 120 }, // Borealis emerald
+        {   0, 185, 215 }, // Arctic cyan
+        {  55,  70, 240 }, // Winter indigo
+        { 130,  35, 210 }  // Frost violet
+      };
+      return samplePalette(auroraPalette, 4, phase16);
+    }
+
+    case MODE_CANDY: {
+      static const RGB candyPalette[] = {
+        { 240,  12,  18 }, // Crimson
+        { 255, 210, 175 }, // Warm snow white
+        {  15, 195,  45 }, // Evergreen
+        { 255, 210, 175 }  // Warm snow white
+      };
+      return samplePalette(candyPalette, 4, phase16);
+    }
+
+    case MODE_CUSTOM:
+      return evalCustomSequence(now);
+
+    default:
+      return tint;
+  }
+}
+
 void updateAnimation(uint32_t now) {
   // Run frame updates at ~60 Hz (every 16 ms)
   if (now - lastFrameMs < 16) return;
@@ -863,109 +1159,34 @@ void updateAnimation(uint32_t now) {
   uint16_t phase16 = (uint16_t)(phaseAccum & 0xFFFFU);
   uint8_t phase8 = (uint8_t)(phase16 >> 8);
 
-  RGB frame = { cfg.r, cfg.g, cfg.b };
-
-  switch (cfg.mode) {
-    case MODE_SOLID:
-      frame = { cfg.r, cfg.g, cfg.b };
-      break;
-
-    case MODE_YULE: {
-      // Warm Yule gold -> evergreen -> crimson berry -> candlelight -> warm white
-      static const RGB yulePalette[] = {
-        { 255, 145, 20 },  // Warm Yule gold
-        {  18, 185, 45 },  // Pine evergreen
-        { 225,  18, 22 },  // Holly berry red
-        { 255, 190, 95 },  // Soft candlelight
-        { 255,  95, 10 }   // Amber ember
-      };
-      frame = samplePalette(yulePalette, 5, phase16);
-      break;
+  RGB frame;
+  if (cfg.mode == MODE_SHUFFLE) {
+    uint32_t elapsed = now - shuffleStartMs;
+    bool advance = false;
+    if (shuffleSubMode == MODE_CUSTOM) {
+      if ((seqDone || (seqCompletedLoop && elapsed >= 8000UL)) || elapsed >= shuffleDurationMs) {
+        advance = true;
+      }
+    } else if (elapsed >= shuffleDurationMs) {
+      advance = true;
+    }
+    if (advance) {
+      pickNextShuffle(now);
+      elapsed = 0;
     }
 
-    case MODE_FIRE: {
-      // Cozy hearth flicker stepped dynamically by speed
-      uint16_t interval = (uint16_t)(120 - cfg.speed);
-      if (now - lastStepMs >= interval) {
-        lastStepMs = now;
-        uint8_t target = (uint8_t)(130 + (fastRandom() % 126));
-        fireLevel = (uint8_t)(((uint16_t)fireLevel * 2 + target) / 3);
-      }
-      uint8_t r = fireLevel;
-      uint8_t g = (uint8_t)(((uint16_t)fireLevel * (75 + (fastRandom() % 35))) / 255U);
-      uint8_t b = (uint8_t)(fireLevel > 220 ? (fireLevel - 220) / 3 : 0);
-      frame = { r, g, b };
-      break;
-    }
-
-    case MODE_RAINBOW:
-      frame = wheelRGB(phase8);
-      break;
-
-    case MODE_TWINKLE: {
-      // Gentle base glow in user tint + occasional crisp warm/white glints
-      uint16_t interval = (uint16_t)(110 - (cfg.speed * 8) / 10);
-      if (now - lastStepMs >= interval) {
-        lastStepMs = now;
-        if (fastRandom() > 218) {
-          twinkleSpark = 255;
-        }
-      }
-      if (twinkleSpark > 14) {
-        twinkleSpark -= 14;
+    frame = evalBuiltInMode(shuffleSubMode, shuffleTint, now, phase16, phase8);
+    if (shuffleBlending) {
+      if (elapsed < 800UL) {
+        uint8_t blendT = (uint8_t)((elapsed * 255UL) / 800UL);
+        frame = lerpRGB(shuffleBlendFrom, frame, blendT);
       } else {
-        twinkleSpark = 0;
+        shuffleBlending = false;
       }
-      RGB base = {
-        (uint8_t)(cfg.r / 3),
-        (uint8_t)(cfg.g / 3),
-        (uint8_t)(cfg.b / 3)
-      };
-      RGB sparkColor = { 255, 235, 195 };
-      frame = lerpRGB(base, sparkColor, twinkleSpark);
-      break;
     }
-
-    case MODE_BREATHE: {
-      uint8_t level = triWave8(phase8);
-      // Keep a soft minimum ember floor (18/255) so tree stays gently lit
-      uint8_t breath = (uint8_t)(18 + ((uint16_t)level * 237U) / 255U);
-      frame = {
-        scale8(cfg.r, breath),
-        scale8(cfg.g, breath),
-        scale8(cfg.b, breath)
-      };
-      break;
-    }
-
-    case MODE_AURORA: {
-      static const RGB auroraPalette[] = {
-        {  10, 220, 120 }, // Borealis emerald
-        {   0, 185, 215 }, // Arctic cyan
-        {  55,  70, 240 }, // Winter indigo
-        { 130,  35, 210 }  // Frost violet
-      };
-      frame = samplePalette(auroraPalette, 4, phase16);
-      break;
-    }
-
-    case MODE_CANDY: {
-      static const RGB candyPalette[] = {
-        { 240,  12,  18 }, // Crimson
-        { 255, 210, 175 }, // Warm snow white
-        {  15, 195,  45 }, // Evergreen
-        { 255, 210, 175 }  // Warm snow white
-      };
-      frame = samplePalette(candyPalette, 4, phase16);
-      break;
-    }
-
-    case MODE_CUSTOM:
-      frame = evalCustomSequence(now);
-      break;
-
-    default:
-      break;
+    shuffleLastFrame = frame;
+  } else {
+    frame = evalBuiltInMode(cfg.mode, { cfg.r, cfg.g, cfg.b }, now, phase16, phase8);
   }
 
   outputRGB(frame);
@@ -995,6 +1216,10 @@ void setup() {
 
   Serial.begin(SERIAL_BAUD);
   btSerial.begin(cfg.btBaud);
+
+  if (cfg.mode == MODE_SHUFFLE) {
+    pickNextShuffle(millis());
+  }
 
   // Brief settle & announce initial status
   delay(50);

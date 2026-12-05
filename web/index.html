@@ -195,6 +195,11 @@
           <span class="mode-name">Custom Sequence</span>
           <span class="mode-desc">Your timeline steps</span>
         </button>
+        <button type="button" class="mode-card" data-mode="SHUFFLE" aria-pressed="false">
+          <span class="mode-swatch swatch-shuffle" aria-hidden="true"></span>
+          <span class="mode-name">Shuffle All</span>
+          <span class="mode-desc">Random default &amp; custom</span>
+        </button>
       </div>
       <div class="btn-row">
         <a href="#sequences" id="openBuilderShortcut" class="btn secondary nav-shortcut">
@@ -336,7 +341,7 @@
       <section class="panel" aria-labelledby="heading-seq-library">
         <div class="panel-head">
           <h2 id="heading-seq-library">Saved Sequences</h2>
-          <span id="seqCountBadge" class="badge">0 / 40 steps</span>
+          <span id="seqCountBadge" class="badge">0 / 60 steps</span>
         </div>
 
         <div class="bridge-row">
@@ -375,6 +380,9 @@
           </button>
           <button type="button" id="sendSeqBtn" class="btn primary">
             Send &amp; Play on Tree
+          </button>
+          <button type="button" id="syncAllSeqBtn" class="btn secondary">
+            Sync All &amp; Shuffle
           </button>
           <button type="button" id="saveSeqTreeBtn" class="btn secondary">
             Save to Tree Memory

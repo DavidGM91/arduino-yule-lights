@@ -535,6 +535,7 @@ input[type="number"] {
 .swatch-candy { background: linear-gradient(90deg, #f00c12, #ffd2af, #0fc32d); }
 .swatch-rainbow { background: linear-gradient(90deg, #ff2a2a, #ffe600, #00d95a, #1d7bff, #d42aff); }
 .swatch-custom { background: linear-gradient(90deg, #00ffff, #ffffff, #ff9119); }
+.swatch-shuffle { background: linear-gradient(90deg, #ff9119, #18b836, #00ffff, #dc1822, #8223d2); }
 
 .mode-name {
   font-weight: 700;

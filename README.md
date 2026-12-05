@@ -4,8 +4,8 @@ Arduino Uno RGB controller and companion mobile web app for lighting up a Yule t
 
 ## Project Files
 
-- [`yule_lights/yule_lights.ino`](yule_lights/yule_lights.ino) — Non-blocking Arduino Uno RGB effect controller (8 festive modes + custom sequence engine storing up to 40 steps in EEPROM, gamma 2.2 curve, dual USB + Bluetooth `SoftwareSerial` listener, Pin 12 `+5V` strip rail option).
-- [`web/`](web/index.html) — Mobile-first companion UI with **Controls** and a graphical **Sequence Builder** (`Set`, `Hold`, `Change To`, `Breathe`, `Sparkle`, `Flicker`) supporting Android App Bluetooth Classic SPP, Wi-Fi Bridge, Web Bluetooth BLE, and desktop Web Serial.
+- [`yule_lights/yule_lights.ino`](yule_lights/yule_lights.ino) — Non-blocking Arduino Uno RGB effect controller (8 festive modes + **Shuffle All** randomizer + multi-slot custom sequence engine storing up to 6 sequences / 60 steps in EEPROM, gamma 2.2 curve, dual USB + Bluetooth `SoftwareSerial` listener, Pin 12 `+5V` strip rail option).
+- [`web/`](web/index.html) — Mobile-first companion UI with **Controls** (including **Shuffle All**) and a graphical **Sequence Builder** (`Set`, `Hold`, `Change To`, `Breathe`, `Sparkle`, `Flicker`, plus **Sync All & Shuffle**) supporting Android App Bluetooth Classic SPP, Wi-Fi Bridge, Web Bluetooth BLE, and desktop Web Serial.
 - [`android/`](android/app/src/main/java/com/yulelights/app/MainActivity.java) — Lightweight Android WebView + `BluetoothSocket` RFCOMM wrapper that packages `web/` into an installable `.apk` for direct control over your `BC417` (`HC-05`) module.
 - [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) — GitHub Actions workflow that builds `app-debug.apk` automatically on push to `main`.
 - [`bridge/server.py`](bridge/server.py) — Zero-dependency Python HTTP + Server-Sent Events serial bridge serving `web/` over your local Wi-Fi.

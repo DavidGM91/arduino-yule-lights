@@ -94,6 +94,7 @@ const els = {
   seqTimeline: document.getElementById('seqTimeline'),
   previewSeqBtn: document.getElementById('previewSeqBtn'),
   sendSeqBtn: document.getElementById('sendSeqBtn'),
+  syncAllSeqBtn: document.getElementById('syncAllSeqBtn'),
   saveSeqTreeBtn: document.getElementById('saveSeqTreeBtn'),
   loadSeqTreeBtn: document.getElementById('loadSeqTreeBtn'),
   addStepBtn: document.getElementById('addStepBtn'),
@@ -771,7 +772,8 @@ els.saveEepromBtn.addEventListener('click', () => {
 // ============================================================
 // View Switching & Sequence Builder
 // ============================================================
-const MAX_SEQ_STEPS = 40;
+const MAX_SEQ_STEPS = 60;
+const MAX_CUSTOM_SLOTS = 6;
 const SEQ_STORAGE_KEY = 'yule_tree_sequences_v1';
 const OP_META = {
   S: { name: 'Set', needsColor: true, needsDuration: false },
@@ -1403,9 +1405,10 @@ async function sendSequenceToTree() {
   }
 
   els.sendSeqBtn.disabled = true;
+  els.syncAllSeqBtn.disabled = true;
   try {
-    setStatus('Clearing sequence on Arduino...', 'idle');
-    await transmitRaw('SEQCLR');
+    setStatus('Sending sequence to Arduino slot 1...', 'idle');
+    await transmitRaw('SEQCLR:0');
     await sleepMs(45);
 
     for (let i = 0; i < seq.steps.length; i += 1) {
@@ -1415,7 +1418,7 @@ async function sendSequenceToTree() {
       await sleepMs(45);
     }
 
-    await transmitRaw(`SEQPLAY:${seq.loop ? 1 : 0}`);
+    await transmitRaw(`SEQPLAY:0,${seq.loop ? 1 : 0}`);
     state.mode = 'CUSTOM';
     state.power = 1;
     renderState();
@@ -1424,6 +1427,56 @@ async function sendSequenceToTree() {
     setStatus(err.message || 'Could not send sequence to tree.', 'error');
   } finally {
     els.sendSeqBtn.disabled = false;
+    els.syncAllSeqBtn.disabled = false;
+  }
+}
+
+async function syncAllSequencesToTree() {
+  const nonEmpty = seqStore.sequences.filter((s) => s.steps.length > 0).slice(0, MAX_CUSTOM_SLOTS);
+  if (nonEmpty.length === 0) {
+    setStatus('Add steps to at least one sequence first.', 'error');
+    return;
+  }
+
+  els.sendSeqBtn.disabled = true;
+  els.syncAllSeqBtn.disabled = true;
+  try {
+    setStatus('Clearing tree sequence slots...', 'idle');
+    await transmitRaw('SEQCLR:ALL');
+    await sleepMs(45);
+
+    let totalSent = 0;
+    let slotsSent = 0;
+    for (let s = 0; s < nonEmpty.length; s += 1) {
+      const seq = nonEmpty[s];
+      if (totalSent + seq.steps.length > MAX_SEQ_STEPS) break;
+      await transmitRaw(`SEQSLOT:${s}`);
+      await sleepMs(40);
+      await transmitRaw(`SEQLOOP:${s},${seq.loop ? 1 : 0}`);
+      await sleepMs(40);
+      for (let i = 0; i < seq.steps.length; i += 1) {
+        const st = seq.steps[i];
+        totalSent += 1;
+        setStatus(`Syncing "${seq.name}" (${totalSent} steps)...`, 'idle');
+        await transmitRaw(`SEQADD:${st.op},${st.r},${st.g},${st.b},${st.ds}`);
+        await sleepMs(45);
+      }
+      slotsSent += 1;
+    }
+
+    await transmitRaw('M:SHUFFLE');
+    state.mode = 'SHUFFLE';
+    state.power = 1;
+    renderState();
+    setStatus(
+      `Synced ${slotsSent} custom sequence(s) (${totalSent} steps) & started Shuffle All!`,
+      'online'
+    );
+  } catch (err) {
+    setStatus(err.message || 'Could not sync sequences to tree.', 'error');
+  } finally {
+    els.sendSeqBtn.disabled = false;
+    els.syncAllSeqBtn.disabled = false;
   }
 }
 
@@ -1446,6 +1499,7 @@ function importArduinoSequence(buf) {
 }
 
 els.sendSeqBtn.addEventListener('click', sendSequenceToTree);
+els.syncAllSeqBtn.addEventListener('click', syncAllSequencesToTree);
 els.saveSeqTreeBtn.addEventListener('click', () => {
   queueCommand('save', 'SAVE', true);
   setStatus('Saved settings & custom sequence to Arduino memory.', 'online');
